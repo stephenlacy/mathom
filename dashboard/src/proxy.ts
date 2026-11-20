@@ -1,10 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { auth } from "./lib/auth"
-import { headers } from "next/headers"
-
-async function getSession() {
-	return auth.api.getSession({ headers: await headers() })
-}
 
 function createSignInRedirect(request: NextRequest, pathname: string) {
 	const signInUrl = new URL("/sign-in", request.url)
@@ -12,22 +7,7 @@ function createSignInRedirect(request: NextRequest, pathname: string) {
 	return NextResponse.redirect(signInUrl)
 }
 
-function handleApiRoute(session: any, error?: any) {
-	if (error?.message?.includes("Invalid API key")) {
-		return NextResponse.json({ error: "Invalid API key" }, { status: 401 })
-	}
-	if (!session?.user) {
-		return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-	}
-	return NextResponse.next()
-}
-
-async function handleApiRoutes(request: NextRequest, pathname: string) {
-	// Allow all API routes to handle their own authentication
-	return NextResponse.next()
-}
-
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
 	const { pathname } = request.nextUrl
 
 	// Handle CORS for all API routes
@@ -46,7 +26,8 @@ export async function middleware(request: NextRequest) {
 		}
 
 		// Add CORS headers to all API responses
-		const response = await handleApiRoutes(request, pathname)
+		// API routes handle their own authentication
+		const response = NextResponse.next()
 		response.headers.set("Access-Control-Allow-Origin", "*")
 		response.headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
 		response.headers.set(
@@ -61,7 +42,7 @@ export async function middleware(request: NextRequest) {
 	const isProtectedRoute = pathname.startsWith("/dash") || pathname === "/"
 
 	try {
-		const session = await getSession()
+		const session = await auth.api.getSession({ headers: request.headers })
 		const isAuthenticated = !!session?.user
 
 		// Redirect authenticated users away from auth pages
@@ -77,7 +58,7 @@ export async function middleware(request: NextRequest) {
 		}
 
 		return NextResponse.next()
-	} catch (error) {
+	} catch {
 		// If auth check fails, redirect to sign-in for protected routes
 		if (isProtectedRoute) {
 			return createSignInRedirect(request, pathname)

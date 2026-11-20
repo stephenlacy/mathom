@@ -1,4 +1,4 @@
-import { timestamp, text, pgTable, boolean } from "drizzle-orm/pg-core"
+import { boolean, pgTable, text, timestamp } from "drizzle-orm/pg-core"
 
 export const cliVerifications = pgTable("cli_verifications", {
 	code: text("code").primaryKey(),

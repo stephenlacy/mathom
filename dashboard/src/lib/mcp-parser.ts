@@ -1,4 +1,4 @@
-import { InstanceLog } from "@/db/schema"
+import type { InstanceLog } from "@/db/schema"
 
 export interface McpCall {
 	id?: number

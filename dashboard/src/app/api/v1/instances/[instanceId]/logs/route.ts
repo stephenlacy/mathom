@@ -1,10 +1,11 @@
-import { db } from "@/db/drizzle"
-import { instances, instanceLogs, apiKeys } from "@/db/schema"
-import { auth } from "@/lib/auth"
-import { and, eq, desc, or } from "drizzle-orm"
+import { defaultKeyHasher } from "@better-auth/api-key"
+import { and, desc, eq, or } from "drizzle-orm"
 import { headers } from "next/headers"
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { db } from "@/db/drizzle"
+import { apiKeys, instanceLogs, instances } from "@/db/schema"
+import { auth } from "@/lib/auth"
 
 const LogIngestionInput = z.object({
 	level: z.enum(["info", "error", "debug", "warn"]).default("info"),
@@ -40,12 +41,17 @@ export const POST = async (
 	// Check for API key authentication first
 	const apiKeyHeader = headersList.get("authorization")?.replace("Bearer ", "")
 	if (apiKeyHeader) {
-		// Directly query the API key from database to avoid rate limiting
+		// Directly query the API key from database to avoid per-log usage writes;
+		// api_keys.key stores the better-auth hash, not the raw key
 		const apiKey = await db.query.apiKeys.findFirst({
-			where: eq(apiKeys.key, apiKeyHeader),
+			where: eq(apiKeys.key, await defaultKeyHasher(apiKeyHeader)),
 		})
 
-		if (!apiKey || (apiKey.expiresAt && new Date(apiKey.expiresAt) < new Date())) {
+		if (
+			!apiKey ||
+			apiKey.enabled === false ||
+			(apiKey.expiresAt && new Date(apiKey.expiresAt) < new Date())
+		) {
 			return NextResponse.json({ error: "Invalid API key or expired" }, { status: 401 })
 		}
 
@@ -144,9 +150,10 @@ function getStatusFromProcessEvent(
 		case "process_start":
 			return { status: "running" }
 
-		case "process_exit":
+		case "process_exit": {
 			const exitCode = processEvent.signal_number?.toString() || processEvent.exit_code?.toString()
 			return exitCode ? { status: "exited", exitCode } : { status: "exited" }
+		}
 
 		case "signal_received":
 			return processEvent.action === "shutting_down" ? { status: "exited" } : null

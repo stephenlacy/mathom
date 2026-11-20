@@ -326,8 +326,9 @@ func TestAddCorsHeaders(t *testing.T) {
 
 	expectedHeaders := map[string]string{
 		"Access-Control-Allow-Origin":      "*",
-		"Access-Control-Allow-Methods":     "GET, POST, OPTIONS",
-		"Access-Control-Allow-Headers":     "Content-Type, Authorization, mcp-protocol-version",
+		"Access-Control-Allow-Methods":     "GET, POST, DELETE, OPTIONS",
+		"Access-Control-Allow-Headers":     "Content-Type, Authorization, X-Api-Key, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
+		"Access-Control-Expose-Headers":    "Mcp-Session-Id, Mcp-Protocol-Version",
 		"Access-Control-Allow-Credentials": "true",
 	}
 

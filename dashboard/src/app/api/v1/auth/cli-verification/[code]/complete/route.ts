@@ -1,12 +1,12 @@
-import { NextRequest, NextResponse } from "next/server"
+import { and, eq, gt } from "drizzle-orm"
+import { headers } from "next/headers"
+import { type NextRequest, NextResponse } from "next/server"
 import { db } from "@/db/drizzle"
 import { cliVerifications } from "@/db/schema"
-import { eq, and, gt } from "drizzle-orm"
 import { auth } from "@/lib/auth"
-import { headers } from "next/headers"
 
 export async function POST(
-	request: NextRequest,
+	_request: NextRequest,
 	{ params }: { params: Promise<{ code: string }> },
 ) {
 	try {
@@ -42,7 +42,7 @@ export async function POST(
 			},
 		})
 
-		if (!apiKeyResult || !apiKeyResult.key) {
+		if (!apiKeyResult?.key) {
 			return NextResponse.json({ error: "Failed to create API key" }, { status: 500 })
 		}
 

@@ -1,12 +1,12 @@
+import { headers } from "next/headers"
 import { type NextRequest, NextResponse } from "next/server"
+import { auth } from "@/lib/auth"
 import {
+	completeAuthorization,
+	createErrorRedirect,
 	parseAuthRequest,
 	validateAuthorizationRequest,
-	createErrorRedirect,
-	completeAuthorization,
 } from "@/lib/oauth/helpers"
-import { auth } from "@/lib/auth"
-import { headers } from "next/headers"
 
 export async function GET(request: NextRequest) {
 	try {
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
 		})
 
 		// If no session, redirect to login with return URL
-		if (!session || !session.user?.id) {
+		if (!session?.user?.id) {
 			// Create the return URL with all OAuth parameters preserved
 			const url = new URL(request.url)
 			const redirectTo = url.pathname + url.search

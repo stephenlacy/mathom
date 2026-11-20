@@ -2,8 +2,8 @@ services:
 
   dashboard:
     build: 
-      context: ./dashboard
-      dockerfile: ./Dashboard.Dockerfile
+      context: .
+      dockerfile: ./dashboard/Dashboard.Dockerfile
     command: sh -c 'pnpm run db:migrate && pnpm dev'
     network_mode: host
     environment:
@@ -18,9 +18,9 @@ services:
       - NEXT_PUBLIC_MODE=local
       - PORT=5050
     volumes:
-      - ./dashboard:/app
-      - /app/node_modules
-      - /app/.next
+      - ./dashboard:/app/dashboard
+      - /app/dashboard/node_modules
+      - /app/dashboard/.next
     depends_on:
       postgres:
         condition: service_healthy

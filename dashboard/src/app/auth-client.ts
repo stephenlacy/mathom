@@ -1,4 +1,5 @@
-import { apiKeyClient, magicLinkClient, anonymousClient } from "better-auth/client/plugins"
+import { apiKeyClient } from "@better-auth/api-key/client"
+import { anonymousClient, magicLinkClient } from "better-auth/client/plugins"
 import { createAuthClient } from "better-auth/react"
 
 const plugins = [

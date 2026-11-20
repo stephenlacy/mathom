@@ -1,8 +1,8 @@
+import { notFound } from "next/navigation"
 import { Topbar } from "@/components/topbar"
 import { getInstance } from "@/core/instances"
 import { getUser } from "@/lib/auth"
 import { InstanceView } from "./view"
-import { notFound } from "next/navigation"
 
 export default async function InstancePage({
 	params,

@@ -1,12 +1,9 @@
 "use client"
 
-import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Instance } from "@/db/schema"
-import { cn } from "@/lib/utils"
-import { config } from "@/lib/config"
-import { Copy } from "lucide-react"
 import { useState } from "react"
+import type { Instance } from "@/db/schema"
+import { config } from "@/lib/config"
+import { cn } from "@/lib/utils"
 
 const clientConfig = {
 	claude: "~/Library/Application Support/Claude/claude_desktop_config.json",
@@ -45,9 +42,7 @@ export function EmptyInstances({
 			{...rest}
 		>
 			{instance ? (
-				<>
-					<div className="p-4 border-b border-accent">Connect to your server:</div>
-				</>
+				<div className="p-4 border-b border-accent">Connect to your server:</div>
 			) : (
 				<>
 					<div className="p-4 border-b border-accent text-foreground/80 font-bold">

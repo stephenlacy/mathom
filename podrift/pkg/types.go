@@ -14,7 +14,7 @@ type RunRequest struct {
 	Cmd      string   `json:"cmd"`
 	Args     []string `json:"args"`
 	Status   string   `json:"status"`
-	ExitCode int      `json:"exitCode"`
+	ExitCode *string  `json:"exitCode"` // instances.exit_code is text
 	Slug     string   `json:"slug"`
 	ApiKey   string   `json:"apiKey"`
 }

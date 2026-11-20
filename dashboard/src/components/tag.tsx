@@ -1,5 +1,5 @@
-import { cn } from "@/lib/utils"
 import { cva, type VariantProps } from "class-variance-authority"
+import { cn } from "@/lib/utils"
 
 const tagVariants = cva(
 	"inline-flex items-center rounded-sm bg-accent px-2 py-1 text-xs font-medium text-accent-foreground border-1 gap-1",

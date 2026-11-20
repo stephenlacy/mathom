@@ -1,17 +1,17 @@
-import { useState } from "react"
 import {
-	LucideArrowRight,
 	LucideArrowLeft,
-	LucideXCircle,
+	LucideArrowRight,
+	LucideCheck,
 	LucideChevronDown,
 	LucideChevronRight,
 	LucideDot,
-	LucideCheck,
 	LucideX,
+	LucideXCircle,
 } from "lucide-react"
+import { useState } from "react"
+import type { McpCallGroup } from "@/lib/mcp-parser"
 import { Badge } from "./ui/badge"
 import { MoreScrollContainer } from "./ui/more-scroll-container"
-import { McpCall, McpCallGroup } from "@/lib/mcp-parser"
 
 interface McpCallsProps extends React.HTMLAttributes<HTMLDivElement> {
 	className?: string

@@ -1,7 +1,7 @@
-import { pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { relations } from "drizzle-orm"
-import { defaults, typeId } from "./typeid"
+import { pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { instances } from "./instances"
+import { defaults, typeId } from "./typeid"
 
 export const instanceLogs = pgTable("instance_logs", {
 	...defaults("instance_logs"),

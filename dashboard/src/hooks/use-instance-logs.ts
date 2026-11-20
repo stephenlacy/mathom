@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { InstanceLog } from "@/db/schema"
+import type { InstanceLog } from "@/db/schema"
 
 type LogType = "mcp_stdout" | "mcp_stderr" | "cmd_log" | "mcp_stdin" | "mcp"
 type LogLevel = "info" | "error" | "debug" | "warn"

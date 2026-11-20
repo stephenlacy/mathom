@@ -85,6 +85,13 @@
       "when": 1755240545128,
       "tag": "0011_material_starhawk",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795195082516,
+      "tag": "0012_lowly_puff_adder",
+      "breakpoints": true
     }
   ]
 }

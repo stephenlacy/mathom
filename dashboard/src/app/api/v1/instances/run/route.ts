@@ -1,11 +1,11 @@
-import { db } from "@/db/drizzle"
-import { instances } from "@/db/schema"
-import { Instance } from "@/db/schema/instances"
-import { auth } from "@/lib/auth"
 import { and, eq } from "drizzle-orm"
 import { headers } from "next/headers"
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { db } from "@/db/drizzle"
+import { instances } from "@/db/schema"
+import type { Instance } from "@/db/schema/instances"
+import { auth } from "@/lib/auth"
 
 const MATHOM_RUNTIME = process.env.MATHOM_RUNTIME
 const MATHOM_RUNTIME_URL = process.env.MATHOM_RUNTIME_URL!
@@ -23,11 +23,6 @@ const RequestInput = z.object({
 	env: z.record(z.string(), z.string()).optional(),
 })
 
-const ResponseOutput = z.object({
-	id: z.string(),
-	uri: z.string(),
-})
-
 export const POST = async (req: Request) => {
 	try {
 		const session = await auth.api.getSession({
@@ -37,18 +32,18 @@ export const POST = async (req: Request) => {
 			return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 		}
 
-		let body
+		let body: unknown
 		try {
 			const contentLength = req.headers.get("content-length")
 			if (contentLength === "0" || !contentLength) {
 				return NextResponse.json({ error: "Empty request body" }, { status: 400 })
 			}
 			body = await req.json()
-		} catch (jsonError) {
+		} catch {
 			return NextResponse.json({ error: "Invalid JSON in request body" }, { status: 400 })
 		}
 
-		let parsedInput
+		let parsedInput: z.infer<typeof RequestInput>
 		try {
 			parsedInput = RequestInput.parse(body)
 		} catch (parseError) {
@@ -97,16 +92,20 @@ const getRuntime = async (instance: Instance): Promise<{ url: string }> => {
 	}
 	// local docker runtime
 	if (MATHOM_RUNTIME === "docker") {
-		const res = await fetch(MATHOM_RUNTIME_URL + "/run", {
+		const res = await fetch(`${MATHOM_RUNTIME_URL}/run`, {
 			method: "POST",
 			body: JSON.stringify(instance),
 			headers: {
 				"Content-Type": "application/json",
 				"x-api-key": instance.apiKey,
 			},
-		}).then((r) => r.json())
+		})
+		const body = await res.json()
+		if (!res.ok) {
+			throw new Error(`runtime /run failed: ${res.status} ${JSON.stringify(body)}`)
+		}
 		return {
-			url: res.url,
+			url: body.url,
 		}
 	}
 	throw new Error("No runtime specified")
@@ -177,6 +176,7 @@ const getContainerDetails = async (input: z.infer<typeof RequestInput>) => {
 		return {
 			...input,
 			cmd: input.cmd || "",
+			image: input.image,
 		}
 	}
 	// binaries like npx, uvx

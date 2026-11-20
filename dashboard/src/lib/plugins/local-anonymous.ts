@@ -1,5 +1,7 @@
-import { createAuthEndpoint } from "better-auth/api"
-import type { BetterAuthPlugin, User, AuthPluginSchema, InferOptionSchema } from "better-auth"
+import type { BetterAuthPluginDBSchema } from "@better-auth/core/db"
+import { defineErrorCodes } from "@better-auth/core/utils/error-codes"
+import type { BetterAuthPlugin, InferOptionSchema, User } from "better-auth"
+import { APIError, createAuthEndpoint } from "better-auth/api"
 import { setSessionCookie } from "better-auth/cookies"
 import { mergeSchema } from "better-auth/db"
 import { config } from "../config"
@@ -25,17 +27,17 @@ const schema = {
 			},
 		},
 	},
-} satisfies AuthPluginSchema
+} satisfies BetterAuthPluginDBSchema
 
 export const localAnonymous = (options?: LocalAnonymousOptions) => {
 	const STATIC_EMAIL = options?.email || "local@anonymous.dev"
 	const STATIC_NAME = options?.name || "Local Anonymous User"
 
-	const ERROR_CODES = {
+	const ERROR_CODES = defineErrorCodes({
 		FAILED_TO_CREATE_USER: "Failed to create user",
 		COULD_NOT_CREATE_SESSION: "Could not create session",
 		NOT_LOCAL_MODE: "Local anonymous plugin only works in local mode",
-	} as const
+	})
 
 	return {
 		id: "local-anonymous",
@@ -72,9 +74,7 @@ export const localAnonymous = (options?: LocalAnonymousOptions) => {
 				},
 				async (ctx) => {
 					if (!config.isLocal) {
-						throw ctx.error("BAD_REQUEST", {
-							message: ERROR_CODES.NOT_LOCAL_MODE,
-						})
+						throw APIError.from("BAD_REQUEST", ERROR_CODES.NOT_LOCAL_MODE)
 					}
 
 					// Try to find existing user by email
@@ -82,7 +82,7 @@ export const localAnonymous = (options?: LocalAnonymousOptions) => {
 					try {
 						const userResult = await ctx.context.internalAdapter.findUserByEmail(STATIC_EMAIL)
 						user = userResult?.user as UserWithAnonymous | null
-					} catch (error) {
+					} catch {
 						// ignore error
 					}
 
@@ -97,12 +97,10 @@ export const localAnonymous = (options?: LocalAnonymousOptions) => {
 									createdAt: new Date(),
 									updatedAt: new Date(),
 								},
-								ctx,
+								{ method: "anonymous" },
 							)
 							if (!newUser) {
-								throw ctx.error("INTERNAL_SERVER_ERROR", {
-									message: ERROR_CODES.FAILED_TO_CREATE_USER,
-								})
+								throw APIError.from("INTERNAL_SERVER_ERROR", ERROR_CODES.FAILED_TO_CREATE_USER)
 							}
 							user = newUser as UserWithAnonymous
 						} catch (error: any) {
@@ -111,28 +109,21 @@ export const localAnonymous = (options?: LocalAnonymousOptions) => {
 								try {
 									const userResult = await ctx.context.internalAdapter.findUserByEmail(STATIC_EMAIL)
 									user = userResult?.user as UserWithAnonymous | null
-								} catch (findError) {
+								} catch {
 									// ignore error
 								}
 							}
 
 							if (!user) {
-								throw ctx.error("INTERNAL_SERVER_ERROR", {
-									message: ERROR_CODES.FAILED_TO_CREATE_USER,
-								})
+								throw APIError.from("INTERNAL_SERVER_ERROR", ERROR_CODES.FAILED_TO_CREATE_USER)
 							}
 						}
 					}
 
 					// Create session using the correct Better Auth API
-					const session = await ctx.context.internalAdapter.createSession(user.id, ctx)
+					const session = await ctx.context.internalAdapter.createSession(user.id)
 					if (!session) {
-						return ctx.json(null, {
-							status: 400,
-							body: {
-								message: ERROR_CODES.COULD_NOT_CREATE_SESSION,
-							},
-						})
+						throw APIError.from("BAD_REQUEST", ERROR_CODES.COULD_NOT_CREATE_SESSION)
 					}
 
 					// Set session cookie

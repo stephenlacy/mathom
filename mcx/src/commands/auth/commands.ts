@@ -1,11 +1,10 @@
+import { spawn } from "node:child_process"
 import { buildCommand, buildRouteMap } from "@stricli/core"
+import { customAlphabet } from "nanoid"
 import color from "picocolors"
 import { config } from "../../config"
-import { spawn } from "node:child_process"
-import { customAlphabet } from "nanoid"
-const nanoid = customAlphabet("ABCDEFGHJKLMNPQRSTUVWXYZ", 6)
 
-type Flags = {}
+const nanoid = customAlphabet("ABCDEFGHJKLMNPQRSTUVWXYZ", 6)
 
 const openBrowser = (url: string) => {
 	const platform = process.platform
@@ -76,7 +75,7 @@ const pollForCompletion = async (code: string): Promise<string> => {
 					return data.accessToken
 				}
 			}
-		} catch (error) {
+		} catch {
 			// continue
 		}
 
@@ -87,7 +86,7 @@ const pollForCompletion = async (code: string): Promise<string> => {
 }
 
 export const loginCommand = buildCommand({
-	func: async (flags: Flags) => {
+	func: async () => {
 		try {
 			const code = nanoid()
 			const cfg = config.get()
@@ -126,7 +125,7 @@ export const loginCommand = buildCommand({
 })
 
 export const logoutCommand = buildCommand({
-	func: (flags: Flags) => {},
+	func: () => {},
 	docs: {
 		brief: "Log out",
 	},

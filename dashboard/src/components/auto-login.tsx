@@ -1,9 +1,9 @@
 "use client"
 
 import { useEffect } from "react"
+import { toast } from "sonner"
 import { authClient, useSession } from "@/app/auth-client"
 import { config } from "@/lib/config"
-import { toast } from "sonner"
 
 export function AutoLogin() {
 	const { data: session } = useSession()

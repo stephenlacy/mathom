@@ -1,9 +1,8 @@
 import { headers } from "next/headers"
-import { auth } from "@/lib/auth"
 import { redirect } from "next/navigation"
-import { OauthAuthorize } from "./authorize"
+import { auth } from "@/lib/auth"
 import { lookupClient } from "@/lib/oauth/helpers"
-import { db } from "@/db/drizzle"
+import { OauthAuthorize } from "./authorize"
 
 function parseParams(searchParams: { [key: string]: string | string[] | undefined }) {
 	// Helper to extract string values

@@ -1,21 +1,20 @@
 "use client"
 
+import type { User } from "better-auth"
+import { Copy, LucideArrowDown } from "lucide-react"
+import Link from "next/link"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { ActivityChart } from "@/components/activity-chart"
+import { EmptyInstances } from "@/components/empty-instances"
+import { InstanceStatus } from "@/components/instance-status"
 import { Logs } from "@/components/logs"
 import { McpCalls } from "@/components/mcp-calls"
 import { McpTools } from "@/components/mcp-tools"
-import { ActivityChart } from "@/components/activity-chart"
-import { InstanceStatus } from "@/components/instance-status"
-import { MoreScrollContainer } from "@/components/ui/more-scroll-container"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { LucideArrowDown, Copy } from "lucide-react"
-import { Instance } from "@/db/schema"
-import { User } from "better-auth"
-import { EmptyInstances } from "@/components/empty-instances"
+import type { Instance } from "@/db/schema"
 import { useCmdLogs, useMcpLogs } from "@/hooks/use-instance-logs"
 import { parseMcpCalls } from "@/lib/mcp-parser"
-import { useCallback, useEffect, useRef, useState } from "react"
-import Link from "next/link"
 
 interface ProcessEvent {
 	event: string
@@ -26,13 +25,7 @@ interface ProcessEvent {
 	[key: string]: any
 }
 
-export function InstanceView({
-	user,
-	instance,
-}: {
-	user: User
-	instance: Instance
-}) {
+export function InstanceView({ user, instance }: { user: User; instance: Instance }) {
 	const { data: cmdLogs, isLoading: cmdLoading, isError: cmdError } = useCmdLogs(instance.id!)
 	const { data: mcpLogs, isLoading: mcpLoading, isError: mcpError } = useMcpLogs(instance.id!)
 

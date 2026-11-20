@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm"
-import { customType, timestamp, type PgTableWithColumns } from "drizzle-orm/pg-core"
+import { customType, type PgTableWithColumns, timestamp } from "drizzle-orm/pg-core"
 import { TypeID, typeid } from "typeid-js"
 
 export const genId = (

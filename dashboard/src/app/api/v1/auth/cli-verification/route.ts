@@ -1,7 +1,6 @@
-import { NextRequest, NextResponse } from "next/server"
+import { type NextRequest, NextResponse } from "next/server"
 import { db } from "@/db/drizzle"
 import { cliVerifications } from "@/db/schema"
-import { eq } from "drizzle-orm"
 
 export async function POST(request: NextRequest) {
 	try {

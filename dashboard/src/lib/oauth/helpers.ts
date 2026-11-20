@@ -3,12 +3,11 @@
  * adapted from https://github.com/cloudflare/workers-oauth-provider
  * */
 
+import { and, eq } from "drizzle-orm"
 import { type NextRequest, NextResponse } from "next/server"
+import { typeid } from "typeid-js"
 import { db } from "@/db/drizzle"
 import { oauthClients, oauthGrants, oauthTokens } from "@/db/schema/oauth"
-import { and, eq } from "drizzle-orm"
-import { typeid, TypeID } from "typeid-js"
-import { auth } from "@/lib/auth"
 
 // Constants
 const TOKEN_LENGTH = 32
@@ -1036,7 +1035,7 @@ export async function handleClientRegistration(request: NextRequest): Promise<Ne
 			// Store the client in the database with the authenticated user
 			await db.insert(oauthClients).values({
 				// userId: session.user.id,
-				// @ts-ignore
+				// @ts-expect-error
 				userId: null, // user id is stored from the web UI request
 				clientId,
 				clientSecret,

@@ -1,3 +1,3 @@
 #!/bin/bash
 
-docker build -t mathom-node:22.12-alpine-mathom-proxy -f node:22.12-alpine-mathom-proxy .
+docker build -t ghcr.io/stephenlacy/mathom/mathom-proxy:main -f mathom-proxy.Dockerfile .

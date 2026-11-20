@@ -1,0 +1,7 @@
+**/node_modules
+**/.next
+**/.env*
+.git
+podrift
+mcx/dist
+mcx/src

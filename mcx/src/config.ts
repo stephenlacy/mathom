@@ -1,5 +1,5 @@
-import path from "node:path"
 import fs from "node:fs"
+import path from "node:path"
 
 export type Config = {
 	accessToken?: string
@@ -8,7 +8,7 @@ export type Config = {
 
 const DEFAULT_API_URL = "http://localhost:5050/api/v1"
 
-// @ts-ignore
+// @ts-expect-error
 const homeDir = process.env.HOME || process.env.USERPROFILE
 const configDir = path.join(homeDir || "~", ".config")
 const configFile = path.join(configDir, "mathom", "config.json")
@@ -18,7 +18,7 @@ const get = () => {
 	try {
 		const file = fs.readFileSync(configFile, "utf-8")
 		config = JSON.parse(file) as Config
-	} catch (e) {
+	} catch {
 		// Ignore file read errors, just use empty config
 	}
 

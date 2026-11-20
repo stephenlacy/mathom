@@ -1,7 +1,7 @@
+import { eq } from "drizzle-orm"
 import { type NextRequest, NextResponse } from "next/server"
 import { db } from "@/db/drizzle"
 import { oauthClients } from "@/db/schema/oauth"
-import { eq } from "drizzle-orm"
 
 export async function GET(request: NextRequest) {
 	const params = request.nextUrl.searchParams

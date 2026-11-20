@@ -1,10 +1,10 @@
-import { db } from "@/db/drizzle"
-import { instances, instanceLogs } from "@/db/schema"
-import { auth } from "@/lib/auth"
 import { and, eq } from "drizzle-orm"
 import { headers } from "next/headers"
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { db } from "@/db/drizzle"
+import { instanceLogs, instances } from "@/db/schema"
+import { auth } from "@/lib/auth"
 
 const LogStreamInput = z.object({
 	logs: z.array(

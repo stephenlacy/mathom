@@ -1,13 +1,14 @@
-import { db } from "@/db/drizzle"
+import { apiKey } from "@better-auth/api-key"
 import { betterAuth } from "better-auth"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
-import { apiKey, bearer, jwt, magicLink } from "better-auth/plugins"
-import { localAnonymous } from "./plugins/local-anonymous"
-import { config } from "./config"
-import * as schema from "@/db/schema"
+import { bearer, magicLink } from "better-auth/plugins"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { typeid } from "typeid-js"
+import { db } from "@/db/drizzle"
+import * as schema from "@/db/schema"
+import { config } from "./config"
+import { localAnonymous } from "./plugins/local-anonymous"
 
 const plugins = [
 	apiKey({
@@ -18,6 +19,16 @@ const plugins = [
 		},
 		rateLimit: {
 			enabled: false,
+		},
+		// mcx authenticates API routes with x-api-key via getSession
+		enableSessionForAPIKeys: true,
+		// keep the owning user in api_keys.user_id (read by podrift)
+		schema: {
+			apikey: {
+				fields: {
+					referenceId: "userId",
+				},
+			},
 		},
 	}),
 	bearer(),

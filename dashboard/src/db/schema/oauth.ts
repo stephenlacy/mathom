@@ -1,7 +1,7 @@
-import { jsonb, pgTable, text, varchar, timestamp, primaryKey } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
-import { defaults, nullableTypeId, typeId } from "./typeid"
+import { jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { users } from "./auth"
+import { defaults, nullableTypeId, typeId } from "./typeid"
 
 export const oauthClients = pgTable("oauth_clients", {
 	...defaults("oauth_clients"),

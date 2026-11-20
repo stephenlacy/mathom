@@ -17,13 +17,13 @@ if ! command -v docker-compose &>/dev/null && ! docker compose version &>/dev/nu
 fi
 
 echo "Building Podrift Docker images..."
-cd podrift
+cd podrift/dockerfiles
 if [ -f "./build.sh" ]; then
   ./build.sh
 else
   echo "WARNING: build.sh not found"
 fi
-cd ..
+cd ../..
 echo ""
 
 echo "Starting Docker services..."

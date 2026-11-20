@@ -1,13 +1,27 @@
 {
-  "$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
-  "organizeImports": {
-    "enabled": true,
-    "ignore": ["node_modules", ".next", "dist", "meta", ".turbo", "routeTree.gen.ts"]
+  "$schema": "https://biomejs.dev/schemas/2.6.7/schema.json",
+  "files": {
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!**/.next",
+      "!**/dist",
+      "!**/meta",
+      "!**/.turbo",
+      "!**/routeTree.gen.ts"
+    ]
+  },
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
   },
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "a11y": {
         "noSvgWithoutTitle": "off",
         "useAltText": "off",
@@ -15,25 +29,25 @@
         "useFocusableInteractive": "warn"
       },
       "correctness": {
-        "recommended": true
+        "preset": "recommended"
       },
       "style": {
-        "recommended": true,
+        "preset": "recommended",
         "noNonNullAssertion": "off"
       },
       "suspicious": {
         "noExplicitAny": "off",
-        "recommended": true
+        "preset": "recommended"
       },
       "performance": {
-        "recommended": true
+        "preset": "recommended"
       },
       "complexity": {
-        "recommended": true,
-        "noForEach": "off"
+        "preset": "recommended",
+        "noForEach": "off",
+        "useLiteralKeys": "off"
       }
-    },
-    "ignore": ["node_modules", ".next", "dist", "meta", ".turbo", "routeTree.gen.ts"]
+    }
   },
   "formatter": {
     "enabled": true,
@@ -42,8 +56,7 @@
     "indentStyle": "space",
     "indentWidth": 2,
     "lineWidth": 100,
-    "lineEnding": "lf",
-    "ignore": ["node_modules", ".next", "dist", "meta", ".turbo", "routeTree.gen.ts"]
+    "lineEnding": "lf"
   },
   "javascript": {
     "formatter": {
@@ -68,4 +81,3 @@
     }
   }
 }
-

@@ -1,9 +1,12 @@
-import { NextRequest, NextResponse } from "next/server"
+import { and, eq, gt } from "drizzle-orm"
+import { type NextRequest, NextResponse } from "next/server"
 import { db } from "@/db/drizzle"
 import { cliVerifications } from "@/db/schema"
-import { eq, and, gt } from "drizzle-orm"
 
-export async function GET(request: NextRequest, { params }: { params: Promise<{ code: string }> }) {
+export async function GET(
+	_request: NextRequest,
+	{ params }: { params: Promise<{ code: string }> },
+) {
 	try {
 		const { code } = await params
 

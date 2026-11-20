@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"os"
 	"runtime"
 	"slices"
@@ -22,15 +23,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/checkpoint"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/joho/godotenv"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"go.jetify.com/typeid"
 
 	"github.com/stephenlacy/podrift/auth"
@@ -54,6 +53,8 @@ const (
 
 // Default launch arguments for containers
 var LaunchArgs = []string{"--port", ContainerPort, "--host", "0.0.0.0", "--"}
+
+var containerTCPPort = network.MustParsePort(ContainerPort + "/tcp")
 
 // Context keys for request processing
 type contextKey string
@@ -133,10 +134,7 @@ func initializeDatabase(ctx context.Context) (*pgxpool.Pool, error) {
 
 // initializeDockerClient creates Docker client
 func initializeDockerClient() (*client.Client, error) {
-	dockerClient, err := client.NewClientWithOpts(
-		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
-	)
+	dockerClient, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("creating Docker client: %w", err)
 	}
@@ -237,7 +235,7 @@ func (m *Mathom) directHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Get the container first to check if auth is needed
 	m.mutex.RLock()
-	exists := slices.IndexFunc(m.containers, func(item *pkg.Container) bool { return item.ID == pathID })
+	exists := containerIndex(m.containers, pathID)
 	m.mutex.RUnlock()
 
 	id, err := typeid.FromString(pathID)
@@ -336,7 +334,7 @@ func (m *Mathom) runHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m.mutex.RLock()
-	exists := slices.IndexFunc(m.containers, func(item *pkg.Container) bool { return item.ID == res.ID })
+	exists := containerIndex(m.containers, res.ID)
 	m.mutex.RUnlock()
 
 	id, err := typeid.FromString(res.ID)
@@ -608,15 +606,7 @@ ENTRYPOINT ["/entrypoint.sh"]
 		return "", fmt.Errorf("failed to close tar writer: %w", err)
 	}
 
-	buildOptions := types.ImageBuildOptions{
-		Tags:       []string{wrappedImageName},
-		Dockerfile: "Dockerfile",
-		BuildArgs: map[string]*string{
-			"BASE_IMAGE": &baseImage,
-		},
-	}
-
-	buildResponse, err := m.containerRuntime.ImageBuild(ctx, &buf, buildOptions)
+	buildResponse, err := m.containerRuntime.ImageBuild(ctx, &buf, wrapperBuildOptions(wrappedImageName, baseImage))
 	if err != nil {
 		return "", fmt.Errorf("building image: %w", err)
 	}
@@ -644,6 +634,19 @@ ENTRYPOINT ["/entrypoint.sh"]
 	return wrappedImageName, nil
 }
 
+func wrapperBuildOptions(tag string, baseImage string) client.ImageBuildOptions {
+	return client.ImageBuildOptions{
+		Tags:       []string{tag},
+		Dockerfile: "Dockerfile",
+		BuildArgs: map[string]*string{
+			"BASE_IMAGE": &baseImage,
+		},
+		// the client opts out of the daemon's rm default unless set
+		Remove:      true,
+		ForceRemove: true,
+	}
+}
+
 func (m *Mathom) startContainer(item *pkg.Container) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -658,26 +661,20 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 		// try to inspect and pull the image if not found
 		_, err := m.containerRuntime.ImageInspect(ctx, imageName)
 		if err != nil {
-			if client.IsErrNotFound(err) {
+			if cerrdefs.IsNotFound(err) {
 				log.Printf("Docker image '%s' not found, attempting to pull...", imageName)
 
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				defer cancel()
 
-				reader, err := m.containerRuntime.ImagePull(ctx, imageName, image.PullOptions{})
+				reader, err := m.containerRuntime.ImagePull(ctx, imageName, client.ImagePullOptions{})
 				if err != nil {
 					return fmt.Errorf("pulling image '%s': %w", imageName, err)
 				}
 				defer reader.Close()
 
-				// read the pull output to make sure it completes
-				buf := make([]byte, 8192)
-				for {
-					_, err := reader.Read(buf)
-					if err != nil {
-						// expect io.EOF
-						break
-					}
+				if err := reader.Wait(ctx); err != nil {
+					return fmt.Errorf("pulling image '%s': %w", imageName, err)
 				}
 
 				log.Printf("Successfully pulled Docker image '%s'", imageName)
@@ -714,8 +711,8 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 		containerConfig := &container.Config{
 			Image: imageName,
 			Env:   envVars,
-			ExposedPorts: nat.PortSet{
-				nat.Port("80/tcp"): struct{}{},
+			ExposedPorts: network.PortSet{
+				containerTCPPort: struct{}{},
 			},
 			Labels: map[string]string{},
 		}
@@ -746,26 +743,29 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 		createCtx, createCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer createCancel()
 
-		con, err := m.containerRuntime.ContainerCreate(createCtx, containerConfig, &container.HostConfig{
-			PortBindings: nat.PortMap{
-				"80/tcp": []nat.PortBinding{
-					{
-						HostIP:   "0.0.0.0",
-						HostPort: "",
+		createOptions := client.ContainerCreateOptions{
+			Config: containerConfig,
+			HostConfig: &container.HostConfig{
+				PortBindings: network.PortMap{
+					containerTCPPort: []network.PortBinding{
+						{HostIP: netip.IPv4Unspecified()},
 					},
 				},
 			},
-		}, nil, nil, item.TypeID)
+			Name: item.TypeID,
+		}
+		con, err := m.containerRuntime.ContainerCreate(createCtx, createOptions)
 
 		if err != nil {
-			if !strings.Contains(err.Error(), "Conflict") {
+			if !cerrdefs.IsConflict(err) {
 				return err
 			}
 
-			inspect, err := m.containerRuntime.ContainerInspect(createCtx, item.TypeID)
+			res, err := m.containerRuntime.ContainerInspect(createCtx, item.TypeID, client.ContainerInspectOptions{})
 			if err != nil {
 				return err
 			}
+			inspect := res.Container
 
 			// checkc if the existing container has the same configuration
 			existingConfigHash := ""
@@ -782,8 +782,8 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 				defer removeCancel()
 
 				// cleanups
-				_ = m.containerRuntime.ContainerStop(removeCtx, item.TypeID, container.StopOptions{})
-				err := m.containerRuntime.ContainerRemove(removeCtx, item.TypeID, container.RemoveOptions{
+				_, _ = m.containerRuntime.ContainerStop(removeCtx, item.TypeID, client.ContainerStopOptions{})
+				_, err := m.containerRuntime.ContainerRemove(removeCtx, item.TypeID, client.ContainerRemoveOptions{
 					Force: true,
 				})
 				if err != nil {
@@ -794,16 +794,7 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 				createCtx, createCancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer createCancel()
 
-				con, err = m.containerRuntime.ContainerCreate(createCtx, containerConfig, &container.HostConfig{
-					PortBindings: nat.PortMap{
-						"80/tcp": []nat.PortBinding{
-							{
-								HostIP:   "0.0.0.0",
-								HostPort: "",
-							},
-						},
-					},
-				}, nil, nil, item.TypeID)
+				con, err = m.containerRuntime.ContainerCreate(createCtx, createOptions)
 				if err != nil {
 					return fmt.Errorf("creating container: %w", err)
 				}
@@ -819,7 +810,7 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 	startCtx, startCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer startCancel()
 
-	err := m.containerRuntime.ContainerStart(startCtx, item.ContainerID, container.StartOptions{
+	_, err := m.containerRuntime.ContainerStart(startCtx, item.ContainerID, client.ContainerStartOptions{
 		// CheckpointID: item.Checkpoint, // TODO: THIS
 	})
 	if err != nil {
@@ -832,18 +823,20 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 
 	count := 0
 	for {
-		inspect, err := m.containerRuntime.ContainerInspect(waitCtx, item.ContainerID)
+		res, err := m.containerRuntime.ContainerInspect(waitCtx, item.ContainerID, client.ContainerInspectOptions{})
 		if err != nil {
 			return err
 		}
+		inspect := res.Container
 
 		if inspect.State.Running {
 			// check if container is receiving traffic
-			hostIP := inspect.NetworkSettings.Ports["80/tcp"][0].HostIP
-			if hostIP == "0.0.0.0" || hostIP == "" {
-				hostIP = "127.0.0.1"
+			binding := inspect.NetworkSettings.Ports[containerTCPPort][0]
+			hostIP := binding.HostIP
+			if !hostIP.IsValid() || hostIP.IsUnspecified() {
+				hostIP = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 			}
-			item.Host = fmt.Sprintf("%s:%s", hostIP, inspect.NetworkSettings.Ports["80/tcp"][0].HostPort)
+			item.Host = fmt.Sprintf("%s:%s", hostIP, binding.HostPort)
 			resp, err := m.client.Get("http://" + item.Host)
 			if err != nil {
 				time.Sleep(time.Duration(rand.Intn(250)) * time.Millisecond)
@@ -863,6 +856,17 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 	item.StartedAt = time.Now().UnixMilli()
 	item.StartAttempts = 0
 	return nil
+}
+
+// containerIndex returns the index of the container for a typeid, or -1.
+// Container.ID holds the raw uuid from the instances table.
+func containerIndex(containers []*pkg.Container, id string) int {
+	tid, err := typeid.FromString(id)
+	if err != nil {
+		return -1
+	}
+	uuid := tid.UUID()
+	return slices.IndexFunc(containers, func(item *pkg.Container) bool { return item.ID == uuid })
 }
 
 // remove item from containers
@@ -888,7 +892,7 @@ func (m *Mathom) snapshotContainer(item *pkg.Container) error {
 		return nil
 	}
 
-	err := m.containerRuntime.CheckpointCreate(context.Background(), item.ContainerID, checkpoint.CreateOptions{
+	_, err := m.containerRuntime.CheckpointCreate(context.Background(), item.ContainerID, client.CheckpointCreateOptions{
 		CheckpointID: item.Checkpoint,
 	})
 	return err
@@ -900,7 +904,7 @@ func (m *Mathom) stopContainer(item *pkg.Container) error {
 		return nil
 	}
 
-	err := m.containerRuntime.ContainerStop(context.Background(), item.ContainerID, container.StopOptions{})
+	_, err := m.containerRuntime.ContainerStop(context.Background(), item.ContainerID, client.ContainerStopOptions{})
 	if err != nil {
 		return err
 	}
