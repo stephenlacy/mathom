@@ -1,8 +1,8 @@
+import { notFound } from "next/navigation"
 import { Topbar } from "@/components/topbar"
 import { getInstance } from "@/core/instances"
 import { getUser } from "@/lib/auth"
-import { InstanceView } from "./view"
-import { notFound } from "next/navigation"
+import { InstanceView, type InstanceViewData } from "./view"
 
 export default async function InstancePage({
 	params,
@@ -24,10 +24,20 @@ export default async function InstancePage({
 		return notFound()
 	}
 
+	const view: InstanceViewData = {
+		id: instance.id,
+		name: instance.name,
+		runtime: instance.runtime,
+		cmd: instance.cmd,
+		args: instance.args,
+		status: instance.status,
+		exitCode: instance.exitCode,
+	}
+
 	return (
 		<div>
 			<Topbar routes={[{ id: instance.id, label: instance.name }]} />
-			<InstanceView user={user} instance={instance} />
+			<InstanceView user={user} instance={view} />
 		</div>
 	)
 }

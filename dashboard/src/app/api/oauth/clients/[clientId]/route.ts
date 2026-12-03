@@ -1,38 +1,22 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { db } from "@/db/drizzle"
-import { oauthClients } from "@/db/schema/oauth"
-import { eq } from "drizzle-orm"
+import { lookupClient } from "@/lib/oauth/helpers"
 
-export async function GET(request: NextRequest) {
-	const params = request.nextUrl.searchParams
-	const clientId = params.get("clientId")
-
-	if (!clientId) {
+export async function GET(
+	_request: NextRequest,
+	{ params }: { params: Promise<{ clientId: string }> },
+) {
+	const { clientId } = await params
+	const client = await lookupClient(clientId)
+	if (!client) {
 		return NextResponse.json(
-			{ error: "invalid_request", error_description: "Missing clientId" },
-			{ status: 400 },
+			{ error: "client_not_found", error_description: "Client not found" },
+			{ status: 404 },
 		)
 	}
-
-	try {
-		// Look up the client by ID
-		const clients = await db.select().from(oauthClients).where(eq(oauthClients.clientId, clientId))
-		const client = clients[0]
-
-		if (!client) {
-			return NextResponse.json(
-				{ error: "client_not_found", error_description: "Client not found" },
-				{ status: 404 },
-			)
-		}
-
-		// Return client details without sensitive information
-		return NextResponse.json(client)
-	} catch (error) {
-		console.error("Error fetching client details:", error)
-		return NextResponse.json(
-			{ error: "server_error", error_description: "Internal server error" },
-			{ status: 500 },
-		)
-	}
+	return NextResponse.json({
+		client_id: client.clientId,
+		client_name: client.clientName,
+		redirect_uris: client.redirectUris,
+		logo_uri: client.logoUri,
+	})
 }

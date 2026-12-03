@@ -1,24 +1,12 @@
 "use client"
 
-import { cn } from "@/lib/utils"
-import {
-	BotIcon,
-	ChevronDownIcon,
-	LayoutGridIcon,
-	MoonIcon,
-	SquarePlayIcon,
-	SunIcon,
-} from "lucide-react"
-
-import {
-	BellIcon,
-	CreditCardIcon,
-	LogOutIcon,
-	MoreVerticalIcon,
-	UserCircleIcon,
-} from "lucide-react"
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
-import { ThemeToggle } from "./ui/theme-toggle"
+import { BotIcon, LogOutIcon, MoonIcon, MoreVerticalIcon, SunIcon } from "lucide-react"
+import Image from "next/image"
+import Link from "next/link"
+import { usePathname } from "next/navigation"
+import { useTheme } from "next-themes"
+import { signOut, useSession } from "@/app/auth-client"
+import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -38,14 +26,7 @@ import {
 	SidebarMenuItem,
 	SidebarProvider,
 } from "@/components/ui/sidebar"
-
-import Link from "next/link"
-import Image from "next/image"
-
-import { usePathname } from "next/navigation"
-import { signOut, useSession } from "@/app/auth-client"
-import { useTheme } from "next-themes"
-import { Button } from "./ui/button"
+import { cn } from "@/lib/utils"
 
 const links = [
 	{

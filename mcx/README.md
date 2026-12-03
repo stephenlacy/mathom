@@ -1,4 +1,5 @@
 # mcx
+
 > CLI for running mcp servers with mathom.
 
 ## Installation
@@ -49,6 +50,7 @@ mcx --docker mcp/github-mcp-server -e GITHUB_PERSONAL_ACCESS_TOKEN='ghp_token'
 ```
 
 You can also use the inspector:
+
 ```bash
 npx @modelcontextprotocol/inspector mcx @modelcontextprotocol/server-everything
 ```
@@ -71,19 +73,21 @@ npx @modelcontextprotocol/inspector mcx @modelcontextprotocol/server-everything
 }
 ```
 
-
 ## Troubleshooting
 
 **Connection refused**
+
 - Verify Mathom instance is running
 - Check MATHOM_URL environment variable
 - Ensure Docker is running
 
 **Authentication failed**
+
 - Run `mcx auth login` to refresh tokens
 - Verify Mathom dashboard is responding
 
 **Container startup timeout**
+
 - Ensure Docker images are available (check if you built the local images)
 - Check system resource availability
 - Review logs with `docker logs`

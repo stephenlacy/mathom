@@ -1,8 +1,8 @@
-import { useState } from "react"
-import { Badge } from "./ui/badge"
 import { LucideChevronDown, LucideChevronRight, LucideDot, LucideWrench } from "lucide-react"
+import { useState } from "react"
+import type { McpCallGroup } from "@/lib/mcp-parser"
+import { Badge } from "./ui/badge"
 import { MoreScrollContainer } from "./ui/more-scroll-container"
-import { McpCallGroup } from "@/lib/mcp-parser"
 
 interface Tool {
 	name: string

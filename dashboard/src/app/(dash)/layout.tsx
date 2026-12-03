@@ -1,8 +1,7 @@
-import { Sidebar } from "@/components/sidebar"
-import { Topbar } from "@/components/topbar"
-import { auth } from "@/lib/auth"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
+import { Sidebar } from "@/components/sidebar"
+import { auth } from "@/lib/auth"
 
 export default async function RootLayout({
 	children,

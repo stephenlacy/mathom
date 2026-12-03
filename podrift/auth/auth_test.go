@@ -2,8 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -227,29 +225,13 @@ func TestExtractBearerToken(t *testing.T) {
 	}
 }
 
-// Test validateApiKey function - test the hash generation logic
-func TestValidateApiKey_HashGeneration(t *testing.T) {
-	testKey := "test-api-key"
-
-	h := sha256.New()
-	h.Write([]byte(testKey))
-	hash := h.Sum(nil)
-	enc := base64.URLEncoding.EncodeToString(hash)
-	hashedKey := strings.Trim(enc, "=")
-
-	if len(hashedKey) == 0 {
-		t.Errorf("Hash generation failed")
+// vectors from @better-auth/api-key defaultKeyHasher and dashboard generateTokenId
+func TestHashesMatchDashboard(t *testing.T) {
+	if got := hashApiKey("test-api-key"); got != "TIBjYrYT90lqvyhBRu_THakOSxYWn-ABhByhcpD0J8Q" {
+		t.Errorf("hashApiKey = %s", got)
 	}
-
-	// Test with different key produces different hash
-	h2 := sha256.New()
-	h2.Write([]byte("different-key"))
-	hash2 := h2.Sum(nil)
-	enc2 := base64.URLEncoding.EncodeToString(hash2)
-	hashedKey2 := strings.Trim(enc2, "=")
-
-	if hashedKey == hashedKey2 {
-		t.Errorf("Different keys should produce different hashes")
+	if got := pkg.GenerateTokenID("users_a:oauth_grants_b:secret"); got != "d782625033d2a7b930b07b75cf76fd857ab38c1debe53c5f5a4d43b8e473aba7" {
+		t.Errorf("GenerateTokenID = %s", got)
 	}
 }
 
@@ -326,8 +308,9 @@ func TestAddCorsHeaders(t *testing.T) {
 
 	expectedHeaders := map[string]string{
 		"Access-Control-Allow-Origin":      "*",
-		"Access-Control-Allow-Methods":     "GET, POST, OPTIONS",
-		"Access-Control-Allow-Headers":     "Content-Type, Authorization, mcp-protocol-version",
+		"Access-Control-Allow-Methods":     "GET, POST, DELETE, OPTIONS",
+		"Access-Control-Allow-Headers":     "Content-Type, Authorization, X-Api-Key, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
+		"Access-Control-Expose-Headers":    "Mcp-Session-Id, Mcp-Protocol-Version",
 		"Access-Control-Allow-Credentials": "true",
 	}
 
@@ -421,6 +404,9 @@ func TestHandleAuth(t *testing.T) {
 				body := w.Body.String()
 				if !strings.Contains(body, "authorization_endpoint") {
 					return fmt.Errorf("Expected OAuth metadata in response body")
+				}
+				if !strings.Contains(body, `"code_challenge_methods_supported":["S256"]`) {
+					return fmt.Errorf("Expected S256-only PKCE, got %s", body)
 				}
 				return nil
 			},
@@ -559,7 +545,7 @@ func TestHandleAuth(t *testing.T) {
 			authCache := &pkg.AuthCache{}
 			container := &pkg.Container{Domain: "localhost", HostPort: 8080}
 
-			handled, err := HandleAuth(nil, authCache, container, w, req)
+			handled, _, err := HandleAuth(nil, authCache, container, w, req)
 
 			// Check if request was handled as expected
 			if handled != tt.expectHandled {
@@ -622,4 +608,3 @@ func TestConstants(t *testing.T) {
 		t.Errorf("Unexpected GrantTypes values")
 	}
 }
-

@@ -1,95 +1,100 @@
 import { type NextRequest, NextResponse } from "next/server"
-import {
-	parseAuthRequest,
-	validateAuthorizationRequest,
-	createErrorRedirect,
-	completeAuthorization,
-} from "@/lib/oauth/helpers"
 import { auth } from "@/lib/auth"
-import { headers } from "next/headers"
+import {
+	type AuthRequest,
+	authRequestToParams,
+	completeAuthorization,
+	createErrorRedirect,
+	parseAuthParams,
+	validateAuthorizationRequest,
+	verifyConsentToken,
+} from "@/lib/oauth/helpers"
 
+const jsonError = (status: number, error: string, description: string) =>
+	NextResponse.json({ error, error_description: description }, { status })
+
+// Never issues a code: validates, then hands off to the consent page.
 export async function GET(request: NextRequest) {
-	try {
-		// Parse the authorization request parameters
-		const authRequest = await parseAuthRequest(request)
-
-		// Get the current user session
-		const session = await auth.api.getSession({
-			headers: await headers(),
-		})
-
-		// If no session, redirect to login with return URL
-		if (!session || !session.user?.id) {
-			// Create the return URL with all OAuth parameters preserved
-			const url = new URL(request.url)
-			const redirectTo = url.pathname + url.search
-
-			// Encode the return URL and redirect to login
-			const loginUrl = new URL("/sign-in", request.url)
-			loginUrl.searchParams.set("redirectTo", redirectTo)
-
-			return NextResponse.redirect(loginUrl.toString())
-		}
-
-		// User is authenticated, get their ID
-		const userId = session.user.id
-
-		// Validate the authorization request
-		const validation = await validateAuthorizationRequest(authRequest, session.user)
-		if (!validation.isValid) {
-			// If redirect URI is valid, redirect with error
-			if (authRequest.redirectUri) {
-				const errorRedirect = createErrorRedirect(
-					authRequest.redirectUri,
-					validation.error || "server_error",
-					validation.description,
-					authRequest.state,
-				)
-				return NextResponse.redirect(errorRedirect)
-			}
-
-			// Otherwise, respond with JSON error
-			return NextResponse.json(
-				{
-					error: validation.error || "server_error",
-					error_description: validation.description,
-				},
-				{ status: 400 },
-			)
-		}
-
-		// Complete the authorization by generating a code and creating a grant
-		const result = await completeAuthorization({
-			request: authRequest,
-			userId,
-			metadata: {
-				authorized_at: new Date().toISOString(),
-				client_id: authRequest.clientId,
-			},
-			scope: authRequest.scope,
-			props: {
-				user_id: userId,
-				scope: authRequest.scope,
-				// Add any other user properties you want to include with the access token
-			},
-		})
-
-		// Redirect to the client with the authorization code
-		return NextResponse.redirect(result.redirectTo)
-	} catch (error) {
-		console.error("Error in OAuth authorization endpoint:", error)
-		return NextResponse.json(
-			{
-				error: "server_error",
-				error_description: "An unexpected error occurred",
-			},
-			{ status: 500 },
+	const authRequest = parseAuthParams(request.nextUrl.searchParams)
+	const validation = await validateAuthorizationRequest(authRequest)
+	if (!validation.isValid) {
+		if (!validation.redirectable) return jsonError(400, validation.error, validation.description)
+		return NextResponse.redirect(
+			createErrorRedirect(
+				authRequest.redirectUri,
+				validation.error,
+				validation.description,
+				authRequest.state,
+			),
 		)
+	}
+	const consent = new URL("/oauth/authorize", request.url)
+	consent.search = new URLSearchParams(authRequestToParams(authRequest)).toString()
+	return NextResponse.redirect(consent)
+}
+
+function isSameOrigin(request: NextRequest): boolean {
+	const origin = request.headers.get("origin")
+	const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host")
+	if (!origin || !host) return false
+	try {
+		return new URL(origin).host === host
+	} catch {
+		return false
 	}
 }
 
-// Also implement POST to handle form submissions for authorization
+const redirectTo = (url: string) => NextResponse.redirect(url, 303)
+
+// Consent form submission from /oauth/authorize.
 export async function POST(request: NextRequest) {
-	// For form-based authorization approvals
-	return GET(request)
+	if (!isSameOrigin(request)) return jsonError(403, "access_denied", "Cross-origin request")
+
+	const session = await auth.api.getSession({ headers: request.headers })
+	if (!session?.user?.id) return jsonError(401, "access_denied", "Not signed in")
+
+	const form = await request.formData()
+	const params = new URLSearchParams()
+	for (const [k, v] of form.entries()) if (typeof v === "string") params.set(k, v)
+
+	const authRequest: AuthRequest = parseAuthParams(params)
+	if (!verifyConsentToken(session.session.id, authRequest, params.get("csrf_token") ?? "")) {
+		return jsonError(403, "access_denied", "Invalid consent token")
+	}
+
+	const validation = await validateAuthorizationRequest(authRequest)
+	if (!validation.isValid) {
+		if (!validation.redirectable) return jsonError(400, validation.error, validation.description)
+		return redirectTo(
+			createErrorRedirect(
+				authRequest.redirectUri,
+				validation.error,
+				validation.description,
+				authRequest.state,
+			),
+		)
+	}
+
+	const decision = params.get("decision")
+	if (decision === "deny") {
+		return redirectTo(
+			createErrorRedirect(
+				authRequest.redirectUri,
+				"access_denied",
+				"The user denied the authorization request",
+				authRequest.state,
+			),
+		)
+	}
+	if (decision !== "approve") return jsonError(400, "invalid_request", "Missing decision")
+
+	const userId = session.user.id
+	const result = await completeAuthorization({
+		request: authRequest,
+		userId,
+		metadata: { authorized_at: new Date().toISOString(), client_id: authRequest.clientId },
+		scope: authRequest.scope,
+		props: { user_id: userId, scope: authRequest.scope },
+	})
+	return redirectTo(result.redirectTo)
 }

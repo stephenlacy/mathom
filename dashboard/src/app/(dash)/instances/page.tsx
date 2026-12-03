@@ -1,13 +1,13 @@
+import { CheckIcon } from "lucide-react"
+import Link from "next/link"
 import { Badge } from "@/components/badge"
-import { Topbar } from "@/components/topbar"
+import { EmptyInstances } from "@/components/empty-instances"
 import { InstanceHeatmap } from "@/components/instance-heatmap"
 import { InstanceStatus } from "@/components/instance-status"
+import { Topbar } from "@/components/topbar"
 import { listInstances } from "@/core/instances"
 import { getUser } from "@/lib/auth"
 import { timeago } from "@/lib/timeago"
-import { CheckIcon, ExternalLinkIcon } from "lucide-react"
-import Link from "next/link"
-import { EmptyInstances } from "@/components/empty-instances"
 
 export default async function InstancesPage() {
 	const user = await getUser()

@@ -1,5 +1,5 @@
-import { Topbar } from "@/components/topbar"
 import Link from "next/link"
+import { Topbar } from "@/components/topbar"
 
 export default function NotFound() {
 	return (

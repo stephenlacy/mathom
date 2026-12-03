@@ -1,7 +1,7 @@
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
-import { connectToRemoteServer, log, mcpProxy, setupSignalHandlers } from "./transport.js"
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio"
 import type { ApiResponses } from "./api"
 import type { Config } from "./config"
+import { closeRemote, connectToRemoteServer, log, mcpProxy, setupSignalHandlers } from "./transport"
 
 export async function server(cfg: Config, opts: ApiResponses["instances"]["run"]) {
 	const localTransport = new StdioServerTransport()
@@ -10,47 +10,23 @@ export async function server(cfg: Config, opts: ApiResponses["instances"]["run"]
 		headers["X-Api-Key"] = cfg.accessToken
 	}
 
-	const waitForAuthCode = () => {
-		return Promise.resolve("")
-	}
-	const authInitializer = () => {
-		return Promise.resolve({
-			waitForAuthCode,
-			skipBrowserAuth: true,
-		})
-	}
-	const authProvider = undefined
-
 	try {
-		// Connect to remote server with authentication (using null client like original)
-		// Use http-only to force StreamableHTTP transport which properly handles HTTP+streamable
-		const remoteTransport = await connectToRemoteServer(
-			null,
-			opts.uri,
-			authProvider,
-			headers,
-			authInitializer,
-			"http-only",
-		)
+		const remoteTransport = await connectToRemoteServer(opts.uri, headers)
 
-		// Set up bidirectional proxy between local and remote transports
 		mcpProxy({
 			transportToClient: localTransport,
 			transportToServer: remoteTransport,
 		})
 
-		// Start the local STDIO server AFTER remote connection is established
+		// start the local STDIO server after the remote connection is established
 		await localTransport.start()
 		log("Local STDIO server running")
 		log("Proxy established successfully between local STDIO and remote transport")
-		log("Press Ctrl+C to exit")
 
-		// Setup cleanup handler
-		const cleanup = async () => {
-			await remoteTransport.close()
+		setupSignalHandlers(async () => {
+			await closeRemote(remoteTransport)
 			await localTransport.close()
-		}
-		setupSignalHandlers(cleanup)
+		})
 	} catch (error) {
 		console.error("Error establishing proxy:", error)
 		process.exit(1)

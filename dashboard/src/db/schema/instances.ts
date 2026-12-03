@@ -1,6 +1,6 @@
 import { jsonb, pgTable, text } from "drizzle-orm/pg-core"
-import { defaults, typeId } from "./typeid"
 import { users } from "./auth"
+import { defaults, typeId } from "./typeid"
 
 export const instances = pgTable("instances", {
 	...defaults("instances"),

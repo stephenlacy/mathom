@@ -1,4 +1,4 @@
-import { config, type Config } from "./config"
+import type { Config } from "./config"
 
 const DEFAULT_TIMEOUT = 20000
 
@@ -54,9 +54,13 @@ export const api = (cfg: Config) => {
 			args,
 			image,
 			env,
-		}: { name: string; cmd?: string; args: string[]; image?: string; env?: Record<string, string> }): Promise<
-			ApiResponses["instances"]["run"]
-		> => {
+		}: {
+			name: string
+			cmd?: string
+			args: string[]
+			image?: string
+			env?: Record<string, string>
+		}): Promise<ApiResponses["instances"]["run"]> => {
 			return request<ApiResponses["instances"]["run"]>({
 				path: "/instances/run",
 				method: "POST",

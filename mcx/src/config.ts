@@ -1,5 +1,5 @@
-import path from "node:path"
 import fs from "node:fs"
+import path from "node:path"
 
 export type Config = {
 	accessToken?: string
@@ -8,7 +8,7 @@ export type Config = {
 
 const DEFAULT_API_URL = "http://localhost:5050/api/v1"
 
-// @ts-ignore
+// @ts-expect-error
 const homeDir = process.env.HOME || process.env.USERPROFILE
 const configDir = path.join(homeDir || "~", ".config")
 const configFile = path.join(configDir, "mathom", "config.json")
@@ -18,7 +18,7 @@ const get = () => {
 	try {
 		const file = fs.readFileSync(configFile, "utf-8")
 		config = JSON.parse(file) as Config
-	} catch (e) {
+	} catch {
 		// Ignore file read errors, just use empty config
 	}
 
@@ -41,8 +41,12 @@ const set = (params: Partial<Config>) => {
 		...params,
 	}
 	try {
-		fs.mkdirSync(path.dirname(configFile), { recursive: true })
-		fs.writeFileSync(configFile, JSON.stringify(config, null, 2))
+		// holds the API key: owner-only, and tighten files created by older versions
+		const dir = path.dirname(configFile)
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+		fs.chmodSync(dir, 0o700)
+		fs.writeFileSync(configFile, JSON.stringify(config, null, 2), { mode: 0o600 })
+		fs.chmodSync(configFile, 0o600)
 		return config
 	} catch (e) {
 		console.error("Error writing config file", e)

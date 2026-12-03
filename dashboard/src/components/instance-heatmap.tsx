@@ -1,8 +1,8 @@
 "use client"
 
+import { useState } from "react"
 import { useMcpLogs } from "@/hooks/use-instance-logs"
 import { parseMcpCalls } from "@/lib/mcp-parser"
-import { useState } from "react"
 
 interface InstanceHeatmapProps {
 	instanceId: string

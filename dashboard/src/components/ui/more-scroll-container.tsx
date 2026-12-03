@@ -1,9 +1,9 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState, ReactNode } from "react"
-import { Button } from "./button"
 import { LucideArrowDown } from "lucide-react"
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
+import { Button } from "./button"
 
 interface MoreScrollContainerProps {
 	children: ReactNode

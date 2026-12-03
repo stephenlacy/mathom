@@ -1,9 +1,7 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 
 interface VerifyCodeResponse {
-	status: "pending" | "verified"
-	accessToken?: string
-	error?: string
+	status: "pending"
 }
 
 interface CompleteAuthResponse {
@@ -39,24 +37,25 @@ async function completeCliAuth(code: string): Promise<CompleteAuthResponse> {
 	return response.json()
 }
 
+export const verifyCliCodeOptions = (code: string | null) => ({
+	queryKey: ["cli-verification", code],
+	queryFn: () => verifyCliCode(code!),
+	enabled: !!code,
+	retry: false, // Don't retry on invalid codes
+	staleTime: 0, // Always check freshness
+	// completing consumes the code; a refetch would then 404
+	refetchOnWindowFocus: false,
+})
+
 export function useVerifyCliCode(code: string | null) {
-	return useQuery({
-		queryKey: ["cli-verification", code],
-		queryFn: () => verifyCliCode(code!),
-		enabled: !!code,
-		retry: false, // Don't retry on invalid codes
-		staleTime: 0, // Always check freshness
-	})
+	return useQuery(verifyCliCodeOptions(code))
 }
 
-export function useCompleteCliAuth() {
-	const queryClient = useQueryClient()
+// no refetch on success: a completed code 404s, which would render as an invalid code
+export const completeCliAuthOptions = () => ({
+	mutationFn: completeCliAuth,
+})
 
-	return useMutation({
-		mutationFn: completeCliAuth,
-		onSuccess: (data, code) => {
-			// Invalidate the verification query after successful completion
-			queryClient.invalidateQueries({ queryKey: ["cli-verification", code] })
-		},
-	})
+export function useCompleteCliAuth() {
+	return useMutation(completeCliAuthOptions())
 }

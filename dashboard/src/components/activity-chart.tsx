@@ -1,5 +1,5 @@
-import { McpCallGroup } from "@/lib/mcp-parser"
 import { useState } from "react"
+import type { McpCallGroup } from "@/lib/mcp-parser"
 
 interface ActivityChartProps {
 	mcpCalls: McpCallGroup[]

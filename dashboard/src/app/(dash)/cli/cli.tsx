@@ -1,10 +1,10 @@
 "use client"
 
+import { useRouter, useSearchParams } from "next/navigation"
+import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { useSearchParams, useRouter } from "next/navigation"
-import { useState } from "react"
-import { useVerifyCliCode, useCompleteCliAuth } from "@/hooks/use-cli-auth"
+import { useCompleteCliAuth, useVerifyCliCode } from "@/hooks/use-cli-auth"
 
 export function CliAuth() {
 	const params = useSearchParams()

@@ -1,9 +1,10 @@
 package pkg
 
 import (
-	"slices"
 	"sync"
 	"time"
+
+	"github.com/gofrs/uuid/v5"
 )
 
 type RunRequest struct {
@@ -14,7 +15,7 @@ type RunRequest struct {
 	Cmd      string   `json:"cmd"`
 	Args     []string `json:"args"`
 	Status   string   `json:"status"`
-	ExitCode int      `json:"exitCode"`
+	ExitCode *string  `json:"exitCode"` // instances.exit_code is text
 	Slug     string   `json:"slug"`
 	ApiKey   string   `json:"apiKey"`
 }
@@ -84,37 +85,36 @@ type ClientInfo struct {
 }
 
 type AuthCacheItem struct {
-	HeaderKey string
+	UserID    uuid.UUID
 	ExpiresAt time.Time
 }
 
+// AuthCache maps oauth token hashes to their owner until expiry
 type AuthCache struct {
-	sync.RWMutex
-	Items []*AuthCacheItem
+	mu    sync.Mutex
+	items map[string]AuthCacheItem
 }
 
-func (c *AuthCache) Insert(headerKey string, expiresAt time.Time) {
-	c.Lock()
-	defer c.Unlock()
-	c.Items = append(c.Items, &AuthCacheItem{
-		HeaderKey: headerKey,
-		ExpiresAt: expiresAt,
-	})
-}
-
-// GetByHeader gets the entry from the key <userTypeID>:<grantTypeID>:<hash>
-func (c *AuthCache) GetByHeader(headerKey string) *AuthCacheItem {
-	now := time.Now().UnixMilli()
-	c.RLock()
-	defer c.RUnlock()
-	for k, item := range c.Items {
-		if item.HeaderKey == headerKey {
-			if item.ExpiresAt.UTC().UnixMilli() < now {
-				// remove expired item
-				c.Items = slices.Delete(c.Items, k, k+1)
-			}
-			return item
-		}
+func (c *AuthCache) Insert(tokenID string, userID uuid.UUID, expiresAt time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		c.items = map[string]AuthCacheItem{}
 	}
-	return nil
+	c.items[tokenID] = AuthCacheItem{UserID: userID, ExpiresAt: expiresAt}
+}
+
+// GetByHeader returns the unexpired entry for a token hash, evicting it once expired
+func (c *AuthCache) GetByHeader(tokenID string) *AuthCacheItem {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item, ok := c.items[tokenID]
+	if !ok {
+		return nil
+	}
+	if !time.Now().Before(item.ExpiresAt) {
+		delete(c.items, tokenID)
+		return nil
+	}
+	return &item
 }

@@ -16,15 +16,36 @@ if ! command -v docker-compose &>/dev/null && ! docker compose version &>/dev/nu
   exit 1
 fi
 
+# secrets live in .env (gitignored); generate any that are missing
+touch .env
+chmod 600 .env
+if ! grep -q '^BETTER_AUTH_SECRET=' .env; then
+  echo "Generating BETTER_AUTH_SECRET in .env"
+  echo "BETTER_AUTH_SECRET=$(openssl rand -base64 32)" >> .env
+fi
+if ! grep -q '^POSTGRES_PASSWORD=' .env; then
+  echo "Generating POSTGRES_PASSWORD in .env"
+  # hex keeps it safe inside DATABASE_URL
+  echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> .env
+fi
+echo ""
+
 echo "Building Podrift Docker images..."
-cd podrift
+cd podrift/dockerfiles
 if [ -f "./build.sh" ]; then
   ./build.sh
 else
   echo "WARNING: build.sh not found"
 fi
-cd ..
+cd ../..
 echo ""
+
+echo "Starting database..."
+docker compose up -d --wait postgres
+# POSTGRES_PASSWORD only applies to a fresh volume; sync it for existing ones (socket auth is trusted)
+POSTGRES_PASSWORD="$(grep '^POSTGRES_PASSWORD=' .env | cut -d= -f2-)"
+docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 -v pw="$POSTGRES_PASSWORD" \
+  -c "ALTER USER postgres PASSWORD :'pw'" >/dev/null
 
 echo "Starting Docker services..."
 docker compose up -d

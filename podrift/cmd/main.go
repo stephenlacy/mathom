@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"os"
 	"runtime"
 	"slices"
@@ -22,15 +23,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/checkpoint"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/joho/godotenv"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"go.jetify.com/typeid"
 
 	"github.com/stephenlacy/podrift/auth"
@@ -50,10 +50,17 @@ const (
 
 	// Container configuration
 	LaunchCommand = "mcp-proxy"
+	// absolute so base images with a custom PATH still find it
+	WrappedLaunchCommand = "/usr/local/bin/mcp-proxy"
 )
 
 // Default launch arguments for containers
 var LaunchArgs = []string{"--port", ContainerPort, "--host", "0.0.0.0", "--"}
+
+var containerTCPPort = network.MustParsePort(ContainerPort + "/tcp")
+
+// containers are only reachable through podrift
+var loopback = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 
 // Context keys for request processing
 type contextKey string
@@ -73,6 +80,9 @@ type Mathom struct {
 	proxy            httputil.ReverseProxy
 	containerRuntime *client.Client
 	db               *pgxpool.Pool
+
+	logMu     sync.Mutex
+	followers map[string]*logFollower // by container ID
 }
 
 func main() {
@@ -107,7 +117,6 @@ func main() {
 	app.proxy = app.createReverseProxy()
 	mux := http.NewServeMux()
 	mux.HandleFunc(auth.MetadataEndpoint, app.wellKnownHandler)
-	// mux.HandleFunc("/", app.subdomainHandler)
 	mux.HandleFunc("/run", app.runHandler)
 	mux.HandleFunc("/mcp/{id}", app.directHandler)
 
@@ -133,10 +142,7 @@ func initializeDatabase(ctx context.Context) (*pgxpool.Pool, error) {
 
 // initializeDockerClient creates Docker client
 func initializeDockerClient() (*client.Client, error) {
-	dockerClient, err := client.NewClientWithOpts(
-		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
-	)
+	dockerClient, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("creating Docker client: %w", err)
 	}
@@ -235,32 +241,40 @@ func (m *Mathom) directHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get the container first to check if auth is needed
-	m.mutex.RLock()
-	exists := slices.IndexFunc(m.containers, func(item *pkg.Container) bool { return item.ID == pathID })
-	m.mutex.RUnlock()
-
 	id, err := typeid.FromString(pathID)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
-	// always fetch fresh data from database to get latest env values
-	item := &pkg.Container{}
-	err = m.db.QueryRow(r.Context(), "SELECT id, user_id, api_key, runtime, name, cmd, args, env FROM instances WHERE id = $1", id.UUID()).Scan(&item.ID, &item.UserID, &item.ApiKey, &item.Image, &item.Name, &item.Cmd, &item.Args, &item.Env)
+	item := &pkg.Container{Domain: "-", HostPort: 9090}
+	handled, userID, err := auth.HandleAuth(m.db, m.oauthClients, item, w, r)
 	if err != nil {
-		fmt.Println("QueryRow 235", err)
+		writeAuthError(w, err)
+		return
+	}
+	if handled {
+		return
+	}
+
+	// always fetch fresh data from database to get latest env values
+	err = m.db.QueryRow(r.Context(), "SELECT id, user_id, api_key, runtime, name, cmd, args, env FROM instances WHERE id = $1 AND user_id = $2", id.UUID(), userID).Scan(&item.ID, &item.UserID, &item.ApiKey, &item.Image, &item.Name, &item.Cmd, &item.Args, &item.Env)
+	if errors.Is(err, pgx.ErrNoRows) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	item.Domain = "-"
-	item.HostPort = 9090 // Default port from ADDR
+	if err != nil {
+		fmt.Println("instance query", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 
+	m.mutex.RLock()
+	exists := containerIndex(m.containers, pathID)
 	if exists != -1 {
-		m.mutex.RLock()
 		oldItem := m.containers[exists]
 		item.ContainerID = oldItem.ContainerID
+		item.GuardID = oldItem.GuardID
 		item.Host = oldItem.Host
 		item.StartedAt = oldItem.StartedAt
 		item.StoppedAt = oldItem.StoppedAt
@@ -269,20 +283,8 @@ func (m *Mathom) directHandler(w http.ResponseWriter, r *http.Request) {
 		item.LastReqAt = oldItem.LastReqAt
 		item.Checkpoint = oldItem.Checkpoint
 		item.TypeID = oldItem.TypeID
-		m.mutex.RUnlock()
 	}
-
-	handled, err := auth.HandleAuth(m.db, m.oauthClients, item, w, r)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-		return
-	}
-	// If auth handled the request (OAuth endpoints), return early
-	if handled {
-		return
-	}
+	m.mutex.RUnlock()
 
 	// Ensure item is in container list for proxying
 	if exists == -1 {
@@ -321,11 +323,10 @@ func (m *Mathom) runHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// API key authentication check
-	userID, err := auth.HandleApiAuth(m.db, r)
+	// only the instance's own key may register it
+	userID, apiKey, err := auth.HandleInstanceAuth(m.db, r)
 	if err != nil {
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		writeAuthError(w, err)
 		return
 	}
 
@@ -336,7 +337,7 @@ func (m *Mathom) runHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m.mutex.RLock()
-	exists := slices.IndexFunc(m.containers, func(item *pkg.Container) bool { return item.ID == res.ID })
+	exists := containerIndex(m.containers, res.ID)
 	m.mutex.RUnlock()
 
 	id, err := typeid.FromString(res.ID)
@@ -347,10 +348,14 @@ func (m *Mathom) runHandler(w http.ResponseWriter, r *http.Request) {
 
 	item := &pkg.Container{}
 
-	err = m.db.QueryRow(r.Context(), "SELECT id, user_id, api_key, runtime, name, cmd, args, env FROM instances WHERE id = $1 AND user_id = $2", id.UUID(), userID).Scan(&item.ID, &item.UserID, &item.ApiKey, &item.Image, &item.Name, &item.Cmd, &item.Args, &item.Env)
-	if err != nil {
-		fmt.Println(err)
+	err = m.db.QueryRow(r.Context(), "SELECT id, user_id, api_key, runtime, name, cmd, args, env FROM instances WHERE id = $1 AND user_id = $2 AND api_key = $3", id.UUID(), userID, apiKey).Scan(&item.ID, &item.UserID, &item.ApiKey, &item.Image, &item.Name, &item.Cmd, &item.Args, &item.Env)
+	if errors.Is(err, pgx.ErrNoRows) {
 		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		fmt.Println("instance query", err)
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
@@ -370,6 +375,7 @@ func (m *Mathom) runHandler(w http.ResponseWriter, r *http.Request) {
 		m.mutex.Lock()
 		oldItem := m.containers[exists]
 		item.ContainerID = oldItem.ContainerID
+		item.GuardID = oldItem.GuardID
 		item.Host = oldItem.Host
 		item.HostPort = oldItem.HostPort
 		item.StartedAt = oldItem.StartedAt
@@ -387,51 +393,20 @@ func (m *Mathom) runHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"url": url, "uri": url, "id": item.TypeID})
 }
 
-func (m *Mathom) subdomainHandler(w http.ResponseWriter, r *http.Request) {
-	host := r.Host
-	domain := host[:strings.LastIndex(host, ":")]
-	m.mutex.RLock()
-	exists := slices.IndexFunc(m.containers, func(item *pkg.Container) bool { return item.Domain == domain })
-	m.mutex.RUnlock()
-
-	item := &pkg.Container{}
-	if exists == -1 {
-		slug := strings.Split(domain, ".")[0]
-
-		err := m.db.QueryRow(r.Context(), "SELECT id, user_id, api_key, runtime, name, cmd, args, env FROM instances WHERE slug = $1", slug).Scan(&item.ID, &item.UserID, &item.ApiKey, &item.Image, &item.Name, &item.Cmd, &item.Args, &item.Env)
-		if err != nil {
-			fmt.Println("QueryRow 350", err)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-
-		typeID, err := typeid.FromUUIDWithPrefix("instance", item.ID)
-		if err != nil {
-			fmt.Println("error generating typeID: ", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		item.TypeID = typeID.String()
-
-		item.Domain = domain
-		m.mutex.Lock()
-		m.containers = append(m.containers, item)
-		m.mutex.Unlock()
-	} else {
-		m.mutex.RLock()
-		item = m.containers[exists]
-		m.mutex.RUnlock()
-	}
-	r = m.proxyContainer(item, w, r)
-	if r == nil {
+// writeAuthError maps credential failures to 401 and anything else to 500
+func writeAuthError(w http.ResponseWriter, err error) {
+	var authErr *pkg.AuthError
+	if !errors.As(err, &authErr) {
+		fmt.Println("auth error:", err)
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	m.proxy.ServeHTTP(w, r)
-
-	// m.mutex.Lock()
-	// defer m.mutex.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
+// proxyContainer starts the container if needed; callers must have authorized the request
 func (m *Mathom) proxyContainer(item *pkg.Container, w http.ResponseWriter, r *http.Request) *http.Request {
 	if item.StartAttempts > 10 {
 		fmt.Println("container start attempts exceeded")
@@ -445,22 +420,6 @@ func (m *Mathom) proxyContainer(item *pkg.Container, w http.ResponseWriter, r *h
 	defer func() {
 		item.ConnectionCount--
 	}()
-
-	handled, err := auth.HandleAuth(m.db, m.oauthClients, item, w, r)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(err.Error(), "query") {
-			fmt.Println("query error: ", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return nil
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-	}
-	// auth handled the request
-	if handled {
-		return nil
-	}
 
 	now := time.Now().UnixMilli()
 	// item.Mutex.RLock()
@@ -527,7 +486,7 @@ func (m *Mathom) createReverseProxy() httputil.ReverseProxy {
 
 // computeContainerConfigHash generates a hash of the container configuration
 // to determine if a container needs to be recreated
-func computeContainerConfigHash(imageName string, cmd []string, entrypoint []string, env []string) string {
+func computeContainerConfigHash(imageName string, cmd []string, entrypoint []string, env []string, hostConfig *container.HostConfig) string {
 	sortedEnv := make([]string, len(env))
 	copy(sortedEnv, env)
 	sort.Strings(sortedEnv)
@@ -537,11 +496,15 @@ func computeContainerConfigHash(imageName string, cmd []string, entrypoint []str
 		Cmd        []string `json:"cmd"`
 		Entrypoint []string `json:"entrypoint"`
 		Env        []string `json:"env"`
+		Network    string   `json:"network"`
+		CapDrop    []string `json:"capDrop"`
 	}{
 		Image:      imageName,
 		Cmd:        cmd,
 		Entrypoint: entrypoint,
 		Env:        sortedEnv,
+		Network:    string(hostConfig.NetworkMode),
+		CapDrop:    hostConfig.CapDrop,
 	}
 
 	// make a hash to compare the values
@@ -550,103 +513,122 @@ func computeContainerConfigHash(imageName string, cmd []string, entrypoint []str
 	return hex.EncodeToString(hash[:])
 }
 
-// buildMcpWrapperImage wraps a Docker image with mcp-proxy
-func (m *Mathom) buildMcpWrapperImage(ctx context.Context, baseImage string) (string, error) {
-	sanitizedName := strings.ReplaceAll(strings.ReplaceAll(baseImage, "/", "-"), ":", "-")
-	wrappedImageName := fmt.Sprintf("mathom-wrapped-%s", sanitizedName)
+// wrappedImageName keys the wrapper on the base image content ID, so a different or updated base never reuses it
+func wrappedImageName(baseImage string, imageID string) string {
+	return "mathom-wrapped-" + strings.TrimPrefix(imageID, "sha256:")
+}
+
+// wrapperDockerfile only adds mcp-proxy; the launch command is set in exec form at container create
+const wrapperDockerfile = `ARG BASE_IMAGE
+FROM ghcr.io/stephenlacy/mathom/mathom-proxy:main AS proxy
+FROM ${BASE_IMAGE}
+COPY --from=proxy /root/.cargo/bin/mcp-proxy ` + WrappedLaunchCommand + `
+`
+
+// buildMcpWrapperImage wraps a Docker image with mcp-proxy, returning the wrapper and the base command
+func (m *Mathom) buildMcpWrapperImage(ctx context.Context, baseImage string) (string, []string, error) {
+	baseInspect, err := m.containerRuntime.ImageInspect(ctx, baseImage)
+	if err != nil {
+		return "", nil, fmt.Errorf("inspecting base image: %w", err)
+	}
+	baseCmd := append(slices.Clone(baseInspect.Config.Entrypoint), baseInspect.Config.Cmd...)
+	wrappedImageName := wrappedImageName(baseImage, baseInspect.ID)
 
 	if _, err := m.containerRuntime.ImageInspect(ctx, wrappedImageName); err == nil {
 		log.Printf("Reusing existing wrapped image: %s", wrappedImageName)
-		return wrappedImageName, nil
+		return wrappedImageName, baseCmd, nil
 	}
-
-	// get the command from the base image
-	baseInspect, err := m.containerRuntime.ImageInspect(ctx, baseImage)
-	if err != nil {
-		return "", fmt.Errorf("inspecting base image: %w", err)
+	if err := m.buildImage(ctx, dockerfileContext(wrapperDockerfile), wrapperBuildOptions(wrappedImageName, baseInspect.ID)); err != nil {
+		return "", nil, err
 	}
+	log.Printf("Successfully built wrapped image: %s", wrappedImageName)
+	return wrappedImageName, baseCmd, nil
+}
 
-	baseCmd := append(baseInspect.Config.Entrypoint, baseInspect.Config.Cmd...)
-	cmdString := ""
-	if len(baseCmd) > 0 {
-		cmdParts := make([]string, len(baseCmd))
-		for i, part := range baseCmd {
-			escaped := strings.ReplaceAll(part, `'`, `'\''`)
-			cmdParts[i] = fmt.Sprintf(`'%s'`, escaped)
-		}
-		cmdString = fmt.Sprintf(" %s", strings.Join(cmdParts, " "))
-	}
-
-	dockerfileContent := fmt.Sprintf(`ARG BASE_IMAGE=%s
-FROM ${BASE_IMAGE} as base
-FROM ghcr.io/stephenlacy/mathom/mathom-proxy:main as proxy
-FROM base
-COPY --from=proxy /root/.cargo/bin/mcp-proxy /usr/local/bin/mcp-proxy
-RUN chmod +x /usr/local/bin/mcp-proxy && \
-    echo '#!/bin/sh' > /entrypoint.sh && \
-    echo 'exec /usr/local/bin/mcp-proxy --log-url "$LOG_URL" --port 80 --host 0.0.0.0 --%s' >> /entrypoint.sh && \
-    chmod +x /entrypoint.sh
-ENTRYPOINT ["/entrypoint.sh"]
-`, baseImage, cmdString)
-
+// dockerfileContext is a build context holding only a Dockerfile
+func dockerfileContext(dockerfile string) io.Reader {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
+	tw.WriteHeader(&tar.Header{Name: "Dockerfile", Size: int64(len(dockerfile)), Mode: 0644})
+	tw.Write([]byte(dockerfile))
+	tw.Close()
+	return &buf
+}
 
-	// add Dockerfile to tar
-	header := &tar.Header{
-		Name: "Dockerfile",
-		Size: int64(len(dockerfileContent)),
-		Mode: 0644,
-	}
-	if err := tw.WriteHeader(header); err != nil {
-		return "", fmt.Errorf("failed to write tar header: %w", err)
-	}
-	if _, err := tw.Write([]byte(dockerfileContent)); err != nil {
-		return "", fmt.Errorf("failed to write Dockerfile to tar: %w", err)
-	}
-	if err := tw.Close(); err != nil {
-		return "", fmt.Errorf("failed to close tar writer: %w", err)
-	}
-
-	buildOptions := types.ImageBuildOptions{
-		Tags:       []string{wrappedImageName},
-		Dockerfile: "Dockerfile",
-		BuildArgs: map[string]*string{
-			"BASE_IMAGE": &baseImage,
-		},
-	}
-
-	buildResponse, err := m.containerRuntime.ImageBuild(ctx, &buf, buildOptions)
+func (m *Mathom) buildImage(ctx context.Context, buildContext io.Reader, opts client.ImageBuildOptions) error {
+	buildResponse, err := m.containerRuntime.ImageBuild(ctx, buildContext, opts)
 	if err != nil {
-		return "", fmt.Errorf("building image: %w", err)
+		return fmt.Errorf("building image: %w", err)
 	}
 	defer buildResponse.Body.Close()
 
-	// process build output
 	decoder := json.NewDecoder(buildResponse.Body)
 	for {
 		var msg map[string]any
 		if err := decoder.Decode(&msg); err != nil {
 			if err == io.EOF {
-				break
+				return nil
 			}
-			return "", fmt.Errorf("reading build output: %w", err)
+			return fmt.Errorf("reading build output: %w", err)
 		}
 		if stream, ok := msg["stream"].(string); ok && stream != "" {
 			log.Printf("Docker build: %s", strings.TrimSpace(stream))
 		}
 		if errorMsg, ok := msg["error"].(string); ok && errorMsg != "" {
-			return "", fmt.Errorf("build error: %s", errorMsg)
+			return fmt.Errorf("build error: %s", errorMsg)
 		}
 	}
+}
 
-	log.Printf("Successfully built wrapped image: %s", wrappedImageName)
-	return wrappedImageName, nil
+func wrapperBuildOptions(tag string, baseImage string) client.ImageBuildOptions {
+	return client.ImageBuildOptions{
+		Tags:       []string{tag},
+		Dockerfile: "Dockerfile",
+		BuildArgs: map[string]*string{
+			"BASE_IMAGE": &baseImage,
+		},
+		// the client opts out of the daemon's rm default unless set
+		Remove:      true,
+		ForceRemove: true,
+	}
+}
+
+// containerCommand returns exec-form entrypoint and cmd; wrapped images run their own entrypoint+cmd under mcp-proxy
+func containerCommand(item *pkg.Container, wrapped bool, baseCmd []string) ([]string, []string) {
+	launchArgs := slices.Clone(LaunchArgs)
+	if wrapped {
+		return []string{WrappedLaunchCommand}, append(launchArgs, baseCmd...)
+	}
+	args := item.Args
+	if item.Cmd != "" {
+		args = append([]string{item.Cmd}, args...)
+	}
+	args = append(args, item.Name)
+	return []string{LaunchCommand}, append(launchArgs, args...)
+}
+
+// containerEnv is the instance's own env only; logs are collected by podrift, so no dashboard credentials
+func containerEnv(item *pkg.Container) []string {
+	env := []string{}
+	for key, value := range item.Env {
+		env = append(env, key+"="+value)
+	}
+	sort.Strings(env)
+	return env
 }
 
 func (m *Mathom) startContainer(item *pkg.Container) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	guard := guardName(item.TypeID)
+	guardCtx, guardCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer guardCancel()
+	host, guardID, err := m.ensureGuard(guardCtx, guard)
+	if err != nil {
+		return fmt.Errorf("network guard: %w", err)
+	}
+	resetIfGuardChanged(item, guardID)
 
 	if item.ContainerID == "" {
 		imageName := item.Image
@@ -658,26 +640,20 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 		// try to inspect and pull the image if not found
 		_, err := m.containerRuntime.ImageInspect(ctx, imageName)
 		if err != nil {
-			if client.IsErrNotFound(err) {
+			if cerrdefs.IsNotFound(err) {
 				log.Printf("Docker image '%s' not found, attempting to pull...", imageName)
 
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				defer cancel()
 
-				reader, err := m.containerRuntime.ImagePull(ctx, imageName, image.PullOptions{})
+				reader, err := m.containerRuntime.ImagePull(ctx, imageName, client.ImagePullOptions{})
 				if err != nil {
 					return fmt.Errorf("pulling image '%s': %w", imageName, err)
 				}
 				defer reader.Close()
 
-				// read the pull output to make sure it completes
-				buf := make([]byte, 8192)
-				for {
-					_, err := reader.Read(buf)
-					if err != nil {
-						// expect io.EOF
-						break
-					}
+				if err := reader.Wait(ctx); err != nil {
+					return fmt.Errorf("pulling image '%s': %w", imageName, err)
 				}
 
 				log.Printf("Successfully pulled Docker image '%s'", imageName)
@@ -687,58 +663,35 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 		}
 
 		// wrap custom docker images with mcp-proxy
+		var baseCmd []string
 		isWrappedImage := item.Image != "" && !strings.Contains(item.Image, "mathom")
 		if isWrappedImage {
 			log.Printf("Building wrapped MCP image for: %s", imageName)
 			buildCtx, buildCancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer buildCancel()
-			wrappedImage, err := m.buildMcpWrapperImage(buildCtx, imageName)
+			wrappedImage, cmd, err := m.buildMcpWrapperImage(buildCtx, imageName)
 			if err != nil {
 				return fmt.Errorf("failed to build wrapped MCP image: %w", err)
 			}
 			imageName = wrappedImage
-		}
-
-		logURL := os.Getenv("LOG_URL") + "/" + item.TypeID + "/logs"
-
-		// set passed through environment variables
-		envVars := []string{
-			"MATHOM_ACCESS_TOKEN=" + item.ApiKey,
-			"LOG_URL=" + logURL,
-			"LOG_AUTH_HEADER=Bearer " + item.ApiKey,
-		}
-		for key, value := range item.Env {
-			envVars = append(envVars, key+"="+value)
+			baseCmd = cmd
 		}
 
 		containerConfig := &container.Config{
-			Image: imageName,
-			Env:   envVars,
-			ExposedPorts: nat.PortSet{
-				nat.Port("80/tcp"): struct{}{},
-			},
+			Image:  imageName,
+			Env:    containerEnv(item),
 			Labels: map[string]string{},
 		}
 
-		// configure container command and entrypoint
-		if isWrappedImage {
-			containerConfig.Entrypoint = []string{"/entrypoint.sh"}
-		} else {
-			args := item.Args
-			if item.Cmd != "" {
-				args = append([]string{item.Cmd}, args...)
-			}
-			args = append(args, item.Name)
-			launchArgs := append([]string{"--log-url", logURL}, LaunchArgs...)
-			containerConfig.Entrypoint = []string{LaunchCommand}
-			containerConfig.Cmd = append(launchArgs, args...)
-		}
+		containerConfig.Entrypoint, containerConfig.Cmd = containerCommand(item, isWrappedImage, baseCmd)
+		hostConfig := mcpHostConfig(guardID)
 
 		configHash := computeContainerConfigHash(
 			containerConfig.Image,
 			containerConfig.Cmd,
 			containerConfig.Entrypoint,
 			containerConfig.Env,
+			hostConfig,
 		)
 		containerConfig.Labels["mathom.config.hash"] = configHash
 
@@ -746,26 +699,23 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 		createCtx, createCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer createCancel()
 
-		con, err := m.containerRuntime.ContainerCreate(createCtx, containerConfig, &container.HostConfig{
-			PortBindings: nat.PortMap{
-				"80/tcp": []nat.PortBinding{
-					{
-						HostIP:   "0.0.0.0",
-						HostPort: "",
-					},
-				},
-			},
-		}, nil, nil, item.TypeID)
+		createOptions := client.ContainerCreateOptions{
+			Config:     containerConfig,
+			HostConfig: hostConfig,
+			Name:       item.TypeID,
+		}
+		con, err := m.containerRuntime.ContainerCreate(createCtx, createOptions)
 
 		if err != nil {
-			if !strings.Contains(err.Error(), "Conflict") {
+			if !cerrdefs.IsConflict(err) {
 				return err
 			}
 
-			inspect, err := m.containerRuntime.ContainerInspect(createCtx, item.TypeID)
+			res, err := m.containerRuntime.ContainerInspect(createCtx, item.TypeID, client.ContainerInspectOptions{})
 			if err != nil {
 				return err
 			}
+			inspect := res.Container
 
 			// checkc if the existing container has the same configuration
 			existingConfigHash := ""
@@ -782,8 +732,8 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 				defer removeCancel()
 
 				// cleanups
-				_ = m.containerRuntime.ContainerStop(removeCtx, item.TypeID, container.StopOptions{})
-				err := m.containerRuntime.ContainerRemove(removeCtx, item.TypeID, container.RemoveOptions{
+				_, _ = m.containerRuntime.ContainerStop(removeCtx, item.TypeID, client.ContainerStopOptions{})
+				_, err := m.containerRuntime.ContainerRemove(removeCtx, item.TypeID, client.ContainerRemoveOptions{
 					Force: true,
 				})
 				if err != nil {
@@ -794,16 +744,7 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 				createCtx, createCancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer createCancel()
 
-				con, err = m.containerRuntime.ContainerCreate(createCtx, containerConfig, &container.HostConfig{
-					PortBindings: nat.PortMap{
-						"80/tcp": []nat.PortBinding{
-							{
-								HostIP:   "0.0.0.0",
-								HostPort: "",
-							},
-						},
-					},
-				}, nil, nil, item.TypeID)
+				con, err = m.containerRuntime.ContainerCreate(createCtx, createOptions)
 				if err != nil {
 					return fmt.Errorf("creating container: %w", err)
 				}
@@ -819,12 +760,14 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 	startCtx, startCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer startCancel()
 
-	err := m.containerRuntime.ContainerStart(startCtx, item.ContainerID, container.StartOptions{
+	_, err = m.containerRuntime.ContainerStart(startCtx, item.ContainerID, client.ContainerStartOptions{
 		// CheckpointID: item.Checkpoint, // TODO: THIS
 	})
 	if err != nil {
 		return err
 	}
+	m.followLogs(item.ID, item.ContainerID)
+	item.Host = host
 
 	// wait for container to be up
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -832,18 +775,14 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 
 	count := 0
 	for {
-		inspect, err := m.containerRuntime.ContainerInspect(waitCtx, item.ContainerID)
+		res, err := m.containerRuntime.ContainerInspect(waitCtx, item.ContainerID, client.ContainerInspectOptions{})
 		if err != nil {
 			return err
 		}
+		inspect := res.Container
 
 		if inspect.State.Running {
 			// check if container is receiving traffic
-			hostIP := inspect.NetworkSettings.Ports["80/tcp"][0].HostIP
-			if hostIP == "0.0.0.0" || hostIP == "" {
-				hostIP = "127.0.0.1"
-			}
-			item.Host = fmt.Sprintf("%s:%s", hostIP, inspect.NetworkSettings.Ports["80/tcp"][0].HostPort)
 			resp, err := m.client.Get("http://" + item.Host)
 			if err != nil {
 				time.Sleep(time.Duration(rand.Intn(250)) * time.Millisecond)
@@ -863,6 +802,17 @@ func (m *Mathom) startContainer(item *pkg.Container) error {
 	item.StartedAt = time.Now().UnixMilli()
 	item.StartAttempts = 0
 	return nil
+}
+
+// containerIndex returns the index of the container for a typeid, or -1.
+// Container.ID holds the raw uuid from the instances table.
+func containerIndex(containers []*pkg.Container, id string) int {
+	tid, err := typeid.FromString(id)
+	if err != nil {
+		return -1
+	}
+	uuid := tid.UUID()
+	return slices.IndexFunc(containers, func(item *pkg.Container) bool { return item.ID == uuid })
 }
 
 // remove item from containers
@@ -888,7 +838,7 @@ func (m *Mathom) snapshotContainer(item *pkg.Container) error {
 		return nil
 	}
 
-	err := m.containerRuntime.CheckpointCreate(context.Background(), item.ContainerID, checkpoint.CreateOptions{
+	_, err := m.containerRuntime.CheckpointCreate(context.Background(), item.ContainerID, client.CheckpointCreateOptions{
 		CheckpointID: item.Checkpoint,
 	})
 	return err
@@ -900,8 +850,11 @@ func (m *Mathom) stopContainer(item *pkg.Container) error {
 		return nil
 	}
 
-	err := m.containerRuntime.ContainerStop(context.Background(), item.ContainerID, container.StopOptions{})
+	_, err := m.containerRuntime.ContainerStop(context.Background(), item.ContainerID, client.ContainerStopOptions{})
 	if err != nil {
+		return err
+	}
+	if _, err := m.containerRuntime.ContainerStop(context.Background(), guardName(item.TypeID), client.ContainerStopOptions{}); err != nil {
 		return err
 	}
 	item.StoppedAt = time.Now().UnixMilli()

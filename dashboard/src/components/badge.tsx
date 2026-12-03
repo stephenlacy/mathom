@@ -1,5 +1,5 @@
-import { cn } from "@/lib/utils"
 import { cva, type VariantProps } from "class-variance-authority"
+import { cn } from "@/lib/utils"
 
 const badgeVariants = cva(
 	"inline-flex items-center rounded-full bg-accent px-1 py-1 text-xs font-medium text-accent-foreground",

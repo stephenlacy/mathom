@@ -1,6 +1,6 @@
 import { buildCommand } from "@stricli/core"
-import { config } from "../../config"
 import { api } from "../../api"
+import { config } from "../../config"
 import { server } from "../../server"
 
 type Flags = {
@@ -107,7 +107,6 @@ export const runCommand = buildCommand({
 			},
 		},
 		aliases: {
-			// @ts-ignore
 			y: "yes",
 			e: "env",
 		},

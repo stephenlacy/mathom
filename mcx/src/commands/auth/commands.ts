@@ -1,11 +1,8 @@
+import { spawn } from "node:child_process"
 import { buildCommand, buildRouteMap } from "@stricli/core"
 import color from "picocolors"
 import { config } from "../../config"
-import { spawn } from "node:child_process"
-import { customAlphabet } from "nanoid"
-const nanoid = customAlphabet("ABCDEFGHJKLMNPQRSTUVWXYZ", 6)
-
-type Flags = {}
+import { login } from "./login"
 
 const openBrowser = (url: string) => {
 	const platform = process.platform
@@ -30,7 +27,7 @@ const displayCliVibes = (code: string) => {
 	console.log("│                                     │")
 	console.log(`│   Your verification code is:        │`)
 	console.log(`│                                     │`)
-	console.log(`│              ${cc}                 │`)
+	console.log(`│              ${cc}               │`)
 	console.log("│                                     │")
 	console.log("│   Please confirm in your browser    │")
 	console.log("│                                     │")
@@ -38,70 +35,16 @@ const displayCliVibes = (code: string) => {
 	console.log("\nWaiting for confirmation...\n")
 }
 
-const createVerification = async (code: string) => {
-	const cfg = config.get()
-	const apiUrl = cfg.apiUrl
-
-	const response = await fetch(`${apiUrl}/auth/cli-verification`, {
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-		},
-		body: JSON.stringify({ code }),
-	})
-
-	if (!response.ok) {
-		throw new Error(`Failed to create verification: ${response.status}`)
-	}
-
-	return response.json()
-}
-
-const pollForCompletion = async (code: string): Promise<string> => {
-	const cfg = config.get()
-	const apiUrl = cfg.apiUrl
-
-	for (let i = 0; i < 60; i++) {
-		try {
-			const response = await fetch(`${apiUrl}/auth/cli-verification/${code}`, {
-				method: "GET",
-				headers: {
-					"Content-Type": "application/json",
-				},
-			})
-
-			if (response.ok) {
-				const data = (await response.json()) as { accessToken?: string; status?: string }
-				if (data.accessToken) {
-					return data.accessToken
-				}
-			}
-		} catch (error) {
-			// continue
-		}
-
-		await new Promise((resolve) => setTimeout(resolve, 2000))
-	}
-
-	throw new Error("Authentication timeout after 2 minutes")
-}
-
 export const loginCommand = buildCommand({
-	func: async (flags: Flags) => {
+	func: async () => {
 		try {
-			const code = nanoid()
-			const cfg = config.get()
-			const baseUrl = cfg.apiUrl!.replace("/api/v1", "")
-
-			await createVerification(code)
-
-			displayCliVibes(code)
-
-			const authUrl = `${baseUrl}/cli?code=${code}`
-			openBrowser(authUrl)
-
-			// Poll for completion
-			const accessToken = await pollForCompletion(code)
+			const accessToken = await login({
+				apiUrl: config.get().apiUrl!,
+				fetch,
+				openBrowser,
+				display: displayCliVibes,
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+			})
 
 			config.set({ accessToken })
 
@@ -126,7 +69,7 @@ export const loginCommand = buildCommand({
 })
 
 export const logoutCommand = buildCommand({
-	func: (flags: Flags) => {},
+	func: () => {},
 	docs: {
 		brief: "Log out",
 	},

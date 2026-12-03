@@ -2,3 +2,4 @@
 .claude
 .pnpm-store
 node_modules
+.env

@@ -3,18 +3,21 @@
  * adapted from https://github.com/cloudflare/workers-oauth-provider
  * */
 
+import { createHash, createHmac, timingSafeEqual } from "node:crypto"
+import { and, eq, gt } from "drizzle-orm"
 import { type NextRequest, NextResponse } from "next/server"
+import { typeid } from "typeid-js"
 import { db } from "@/db/drizzle"
 import { oauthClients, oauthGrants, oauthTokens } from "@/db/schema/oauth"
-import { and, eq } from "drizzle-orm"
-import { typeid, TypeID } from "typeid-js"
-import { auth } from "@/lib/auth"
 
 // Constants
 const TOKEN_LENGTH = 32
 const DEFAULT_ACCESS_TOKEN_TTL = 60 * 60 // 1 hour in seconds
 const GRANT_TYPES = ["authorization_code", "refresh_token"]
 const DEFAULT_AUTH_METHOD = "client_secret_basic"
+const AUTH_CODE_TTL_MS = 10 * 60 * 1000
+const REGISTRATION_LIMIT = 10
+const REGISTRATION_WINDOW_MS = 10 * 60 * 1000
 
 // Types
 export interface AuthRequest {
@@ -40,37 +43,120 @@ const corsHeaders = () => ({
 	"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 	"Access-Control-Allow-Headers": "Content-Type, Authorization, mcp-protocol-version",
 	"Content-Type": "application/json",
-	"Access-Control-Allow-Credentials": "true",
 })
 
 /**
- * Parses an OAuth authorization request from the HTTP request
+ * Parses OAuth authorization parameters (query string or consent form body)
  */
-export async function parseAuthRequest(request: NextRequest): Promise<AuthRequest> {
-	const url = new URL(request.url)
-	const responseType =
-		url.searchParams.get("responseType") || url.searchParams.get("response_type") || ""
-	const clientId = url.searchParams.get("clientId") || url.searchParams.get("client_id") || ""
-	const redirectUri =
-		url.searchParams.get("redirectUri") || url.searchParams.get("redirect_uri") || ""
-	const scope = (url.searchParams.get("scope") || "").split(" ").filter(Boolean)
-	const state = url.searchParams.get("state") || ""
-	const codeChallenge =
-		url.searchParams.get("codeChallenge") || url.searchParams.get("code_challenge") || undefined
-	const codeChallengeMethod =
-		url.searchParams.get("codeChallengeMethod") ||
-		url.searchParams.get("code_challenge_method") ||
-		"plain"
-
+export function parseAuthParams(params: URLSearchParams): AuthRequest {
 	return {
-		responseType,
-		clientId,
-		redirectUri,
-		scope,
-		state,
-		codeChallenge,
-		codeChallengeMethod,
+		responseType: params.get("response_type") || "",
+		clientId: params.get("client_id") || "",
+		redirectUri: params.get("redirect_uri") || "",
+		scope: (params.get("scope") || "").split(" ").filter(Boolean),
+		state: params.get("state") || "",
+		codeChallenge: params.get("code_challenge") || undefined,
+		codeChallengeMethod: params.get("code_challenge_method") || undefined,
 	}
+}
+
+/**
+ * Serializes an AuthRequest back to OAuth parameters
+ */
+export function authRequestToParams(req: AuthRequest): Record<string, string> {
+	const out: Record<string, string> = {
+		response_type: req.responseType,
+		client_id: req.clientId,
+		redirect_uri: req.redirectUri,
+	}
+	if (req.scope.length) out.scope = req.scope.join(" ")
+	if (req.state) out.state = req.state
+	if (req.codeChallenge) out.code_challenge = req.codeChallenge
+	if (req.codeChallengeMethod) out.code_challenge_method = req.codeChallengeMethod
+	return out
+}
+
+function hmacKey(): string {
+	const secret = process.env.BETTER_AUTH_SECRET
+	if (!secret) throw new Error("BETTER_AUTH_SECRET is not set")
+	return secret
+}
+
+/**
+ * CSRF token for the consent form, bound to the session and the exact request params
+ */
+export function createConsentToken(sessionId: string, req: AuthRequest): string {
+	const payload = JSON.stringify([
+		"oauth-consent",
+		sessionId,
+		req.responseType,
+		req.clientId,
+		req.redirectUri,
+		req.scope.join(" "),
+		req.state,
+		req.codeChallenge ?? "",
+		req.codeChallengeMethod ?? "",
+	])
+	return createHmac("sha256", hmacKey()).update(payload).digest("base64url")
+}
+
+export function verifyConsentToken(sessionId: string, req: AuthRequest, token: string): boolean {
+	const expected = Buffer.from(createConsentToken(sessionId, req))
+	const given = Buffer.from(token)
+	return given.length === expected.length && timingSafeEqual(given, expected)
+}
+
+export function hashClientSecret(secret: string): string {
+	return createHash("sha256").update(secret, "utf8").digest("hex")
+}
+
+function verifyClientSecret(provided: string, storedHash: string): boolean {
+	const a = Buffer.from(hashClientSecret(provided), "hex")
+	const b = Buffer.from(storedHash, "hex")
+	return a.length === b.length && timingSafeEqual(a, b)
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
+const FORBIDDEN_SCHEMES = new Set(["javascript:", "data:", "vbscript:", "file:", "blob:", "about:"])
+
+/**
+ * Redirect URI policy: https, http only on loopback (RFC 8252 7.3), or a native-app
+ * private-use scheme (RFC 8252 7.1, e.g. cursor://). No fragments.
+ */
+export function isAllowedRedirectUri(uri: string): boolean {
+	if (uri.includes("#")) return false
+	let url: URL
+	try {
+		url = new URL(uri)
+	} catch {
+		return false
+	}
+	if (url.protocol === "https:") return !!url.hostname
+	if (url.protocol === "http:") return LOOPBACK_HOSTS.has(url.hostname)
+	return !FORBIDDEN_SCHEMES.has(url.protocol)
+}
+
+const registrationHits = new Map<string, number[]>()
+
+function registrationRateLimited(key: string): boolean {
+	const now = Date.now()
+	for (const [k, hits] of registrationHits) {
+		if (hits[hits.length - 1] <= now - REGISTRATION_WINDOW_MS) registrationHits.delete(k)
+	}
+	const hits = (registrationHits.get(key) ?? []).filter((t) => t > now - REGISTRATION_WINDOW_MS)
+	if (hits.length >= REGISTRATION_LIMIT) {
+		registrationHits.set(key, hits)
+		return true
+	}
+	hits.push(now)
+	registrationHits.set(key, hits)
+	return false
+}
+
+function clientIp(request: NextRequest): string {
+	const forwarded = request.headers.get("x-forwarded-for")
+	if (forwarded) return forwarded.split(",")[0].trim()
+	return request.headers.get("x-real-ip") ?? "unknown"
 }
 
 /**
@@ -84,13 +170,6 @@ export async function lookupClient(clientId: string) {
 		.limit(1)
 
 	return clients[0]
-}
-
-/**
- * Updates client information in the database
- */
-export async function updateClient(clientId: string, data: Partial<any>) {
-	return db.update(oauthClients).set(data).where(eq(oauthClients.clientId, clientId)).returning()
 }
 
 /**
@@ -303,8 +382,7 @@ export async function completeAuthorization(
 	// Current timestamp
 	const now = new Date()
 
-	// Auth code expires in 10 minutes
-	const expiresAt = new Date(now.getTime() + 10 * 60 * 1000)
+	const expiresAt = new Date(now.getTime() + AUTH_CODE_TTL_MS)
 
 	// Store the grant with the auth code hash
 	await db.insert(oauthGrants).values({
@@ -318,6 +396,7 @@ export async function completeAuthorization(
 		authCodeWrappedKey,
 		codeChallenge: options.request.codeChallenge,
 		codeChallengeMethod: options.request.codeChallengeMethod,
+		redirectUri: options.request.redirectUri,
 		expiresAt,
 	})
 
@@ -331,63 +410,38 @@ export async function completeAuthorization(
 	return { redirectTo: redirectUrl.toString() }
 }
 
+export type AuthorizationValidation =
+	| { isValid: true }
+	// redirectable: redirect_uri is verified for client_id, so errors may be sent there
+	| { isValid: false; redirectable: boolean; error: string; description: string }
+
 /**
  * Validates authorization request parameters
  */
 export async function validateAuthorizationRequest(
 	request: AuthRequest,
-	user: any,
-): Promise<{
-	isValid: boolean
-	error?: string
-	description?: string
-}> {
-	// Check if the required parameters are present
-	if (!request.responseType) {
-		return {
-			isValid: false,
-			error: "invalid_request",
-			description: "Missing response_type parameter",
-		}
-	}
+): Promise<AuthorizationValidation> {
+	const fail = (redirectable: boolean, error: string, description: string) =>
+		({ isValid: false, redirectable, error, description }) as const
 
-	if (request.responseType !== "code") {
-		return {
-			isValid: false,
-			error: "unsupported_response_type",
-			description: "Only code response type is supported",
-		}
-	}
+	if (!request.clientId) return fail(false, "invalid_request", "Missing client_id parameter")
+	if (!request.redirectUri) return fail(false, "invalid_request", "Missing redirect_uri parameter")
 
-	if (!request.clientId) {
-		return { isValid: false, error: "invalid_request", description: "Missing client_id parameter" }
-	}
-
-	if (!request.redirectUri) {
-		return {
-			isValid: false,
-			error: "invalid_request",
-			description: "Missing redirect_uri parameter",
-		}
-	}
-
-	// Look up the client
 	const client = await lookupClient(request.clientId)
-	if (!client) {
-		return { isValid: false, error: "invalid_client", description: "Client not found" }
+	if (!client) return fail(false, "invalid_client", "Client not found")
+
+	if (!client.redirectUris.includes(request.redirectUri)) {
+		return fail(false, "invalid_request", "Redirect URI does not match registered URI")
 	}
 
-	await updateClient(client.clientId, {
-		userId: user.id,
-	})
+	if (!request.responseType) return fail(true, "invalid_request", "Missing response_type parameter")
+	if (request.responseType !== "code") {
+		return fail(true, "unsupported_response_type", "Only code response type is supported")
+	}
 
-	// Validate redirect URI
-	if (!client.redirectUris.includes(request.redirectUri)) {
-		return {
-			isValid: false,
-			error: "invalid_request",
-			description: "Redirect URI does not match registered URI",
-		}
+	if (!request.codeChallenge) return fail(true, "invalid_request", "code_challenge is required")
+	if (request.codeChallengeMethod !== "S256") {
+		return fail(true, "invalid_request", "code_challenge_method must be S256")
 	}
 
 	return { isValid: true }
@@ -414,6 +468,29 @@ export function createErrorRedirect(
 	}
 
 	return url.toString()
+}
+
+/**
+ * Verifies confidential client credentials; returns an OAuth error or null
+ */
+function authenticateClient(
+	client: { tokenEndpointAuthMethod: string; clientSecret: string | null },
+	clientSecret: string | null,
+): { error: string; error_description: string } | null {
+	if (client.tokenEndpointAuthMethod === "none") return null
+	if (!client.clientSecret || !clientSecret) {
+		return {
+			error: "invalid_client",
+			error_description: "Client authentication failed: missing client_secret",
+		}
+	}
+	if (!verifyClientSecret(clientSecret, client.clientSecret)) {
+		return {
+			error: "invalid_client",
+			error_description: "Client authentication failed: invalid client_secret",
+		}
+	}
+	return null
 }
 
 /**
@@ -451,153 +528,55 @@ export async function handleAuthorizationCodeGrant(
 		}
 	}
 
-	const [userId, grantId, _] = codeParts
+	const [userId, grantId] = codeParts
+	const invalidGrant = (description: string) => ({
+		success: false as const,
+		error: { error: "invalid_grant", error_description: description },
+	})
 
-	const grants = await db
+	const [grant] = await db
 		.select()
 		.from(oauthGrants)
 		.where(and(eq(oauthGrants.id, grantId), eq(oauthGrants.userId, userId)))
 		.limit(1)
+	if (!grant) return invalidGrant("Grant not found or authorization code expired")
 
-	const grant = grants[0]
-
-	// Get the grant
-	if (!grant) {
-		return {
-			success: false,
-			error: {
-				error: "invalid_grant",
-				error_description: "Grant not found or authorization code expired",
-			},
-		}
-	}
-
-	// Verify that the grant contains an auth code hash
-	if (!grant.authCodeId) {
-		return {
-			success: false,
-			error: {
-				error: "invalid_grant",
-				error_description: "Authorization code already used",
-			},
-		}
-	}
-
-	// Verify the authorization code by comparing its hash to the one in the grant
 	const codeHash = await generateTokenId(code)
-	if (codeHash !== grant.authCodeId) {
-		return {
-			success: false,
-			error: {
-				error: "invalid_grant",
-				error_description: "Invalid authorization code",
-			},
-		}
+	if (!grant.authCodeId || codeHash !== grant.authCodeId) {
+		return invalidGrant("Invalid or already used authorization code")
 	}
-
-	// Verify client ID matches
-	if (grant.clientId !== clientId) {
-		return {
-			success: false,
-			error: {
-				error: "invalid_grant",
-				error_description: "Client ID mismatch",
-			},
-		}
+	if (!grant.expiresAt || grant.expiresAt.getTime() <= Date.now()) {
+		return invalidGrant("Authorization code expired")
 	}
+	if (grant.clientId !== clientId) return invalidGrant("Client ID mismatch")
 
-	// Get client to verify credentials and redirect URI
 	const client = await lookupClient(clientId)
 	if (!client) {
 		return {
 			success: false,
-			error: {
-				error: "invalid_client",
-				error_description: "Client not found",
-			},
+			error: { error: "invalid_client", error_description: "Client not found" },
 		}
 	}
 
-	// Check if PKCE is being used
-	const isPkceEnabled = !!grant.codeChallenge
+	const authError = authenticateClient(client, clientSecret)
+	if (authError) return { success: false, error: authError }
 
-	// Verify redirect URI if provided
-	if (redirectUri && !client.redirectUris.includes(redirectUri)) {
+	if (!grant.redirectUri || redirectUri !== grant.redirectUri) {
+		return invalidGrant("redirect_uri does not match the authorization request")
+	}
+
+	if (!grant.codeChallenge || grant.codeChallengeMethod !== "S256") {
+		return invalidGrant("Authorization code was issued without PKCE")
+	}
+	if (!codeVerifier) {
 		return {
 			success: false,
-			error: {
-				error: "invalid_grant",
-				error_description: "Invalid redirect URI",
-			},
+			error: { error: "invalid_request", error_description: "code_verifier is required" },
 		}
 	}
-
-	// Check if client is confidential and requires secret
-	const isPublicClient = client.tokenEndpointAuthMethod === "none"
-	if (!isPublicClient && client.clientSecret) {
-		// Verify client secret for confidential clients
-		if (!clientSecret) {
-			return {
-				success: false,
-				error: {
-					error: "invalid_client",
-					error_description: "Client authentication failed: missing client_secret",
-				},
-			}
-		}
-
-		// Simple comparison for now, ideally should use a secure comparison
-		if (clientSecret !== client.clientSecret) {
-			return {
-				success: false,
-				error: {
-					error: "invalid_client",
-					error_description: "Client authentication failed: invalid client_secret",
-				},
-			}
-		}
-	}
-
-	// Verify PKCE code_verifier if code_challenge was provided during authorization
-	if (isPkceEnabled) {
-		if (!codeVerifier) {
-			return {
-				success: false,
-				error: {
-					error: "invalid_request",
-					error_description: "code_verifier is required for PKCE",
-				},
-			}
-		}
-
-		// Verify the code verifier against the stored code challenge
-		let calculatedChallenge: string
-
-		if (grant.codeChallengeMethod === "S256") {
-			// SHA-256 transformation for S256 method
-			const encoder = new TextEncoder()
-			const data = encoder.encode(codeVerifier)
-			const hashBuffer = await crypto.subtle.digest("SHA-256", data)
-			const hashArray = Array.from(new Uint8Array(hashBuffer))
-			// Base64 URL encode the hash
-			calculatedChallenge = btoa(String.fromCharCode(...hashArray))
-				.replace(/\+/g, "-")
-				.replace(/\//g, "_")
-				.replace(/=/g, "")
-		} else {
-			// Plain method, direct comparison
-			calculatedChallenge = codeVerifier
-		}
-
-		if (calculatedChallenge !== grant.codeChallenge) {
-			return {
-				success: false,
-				error: {
-					error: "invalid_grant",
-					error_description: "Invalid PKCE code_verifier",
-				},
-			}
-		}
+	const calculatedChallenge = createHash("sha256").update(codeVerifier).digest("base64url")
+	if (calculatedChallenge !== grant.codeChallenge) {
+		return invalidGrant("Invalid PKCE code_verifier")
 	}
 
 	// Code is valid - generate tokens
@@ -635,8 +614,8 @@ export async function handleAuthorizationCodeGrant(
 	const accessTokenWrappedKey = await wrapKeyWithToken(accessToken, encryptionKey)
 	const refreshTokenWrappedKey = await wrapKeyWithToken(refreshToken, encryptionKey)
 
-	// Update the grant record: remove auth code, add refresh token
-	await db
+	// Atomic single-use redemption: only one request can clear a live auth code
+	const redeemed = await db
 		.update(oauthGrants)
 		.set({
 			authCodeId: null,
@@ -647,7 +626,16 @@ export async function handleAuthorizationCodeGrant(
 			refreshTokenWrappedKey,
 			expiresAt: null, // Grant doesn't expire after code exchange
 		})
-		.where(and(eq(oauthGrants.id, grantId), eq(oauthGrants.userId, userId)))
+		.where(
+			and(
+				eq(oauthGrants.id, grantId),
+				eq(oauthGrants.userId, userId),
+				eq(oauthGrants.authCodeId, codeHash),
+				gt(oauthGrants.expiresAt, new Date()),
+			),
+		)
+		.returning()
+	if (redeemed.length !== 1) return invalidGrant("Invalid or already used authorization code")
 
 	// Store the access token
 	const tokenId = typeid("oauth_tokens").toString()
@@ -770,31 +758,8 @@ export async function handleRefreshTokenGrant(
 		}
 	}
 
-	// Check if client is confidential and requires secret
-	const isPublicClient = client.tokenEndpointAuthMethod === "none"
-	if (!isPublicClient && client.clientSecret) {
-		// Verify client secret for confidential clients
-		if (!clientSecret) {
-			return {
-				success: false,
-				error: {
-					error: "invalid_client",
-					error_description: "Client authentication failed: missing client_secret",
-				},
-			}
-		}
-
-		// Simple comparison for now
-		if (clientSecret !== client.clientSecret) {
-			return {
-				success: false,
-				error: {
-					error: "invalid_client",
-					error_description: "Client authentication failed: invalid client_secret",
-				},
-			}
-		}
-	}
+	const authError = authenticateClient(client, clientSecret)
+	if (authError) return { success: false, error: authError }
 
 	// Generate new tokens
 	const accessTokenSecret = generateRandomString(TOKEN_LENGTH)
@@ -977,6 +942,16 @@ export async function handleClientRegistration(request: NextRequest): Promise<Ne
 		)
 	}
 
+	if (registrationRateLimited(clientIp(request))) {
+		return NextResponse.json(
+			{ error: "rate_limited", error_description: "Too many client registrations" },
+			{
+				status: 429,
+				headers: { ...corsHeaders(), "Retry-After": String(REGISTRATION_WINDOW_MS / 1000) },
+			},
+		)
+	}
+
 	// Check content length to ensure it's not too large (1 MiB limit)
 	const contentLength = Number.parseInt(request.headers.get("Content-Length") || "0", 10)
 	if (contentLength > 1048576) {
@@ -1015,11 +990,13 @@ export async function handleClientRegistration(request: NextRequest): Promise<Ne
 			if (!redirectUris || redirectUris.length === 0) {
 				throw new Error("At least one redirect URI is required")
 			}
+			for (const uri of redirectUris) {
+				if (!isAllowedRedirectUri(uri)) throw new Error(`Invalid redirect URI: ${uri}`)
+			}
 
 			// Create the client record
 			const clientInfo = {
 				clientId,
-				clientSecret,
 				redirectUris,
 				clientName: validateStringField(clientMetadata.client_name),
 				logoUri: validateStringField(clientMetadata.logo_uri),
@@ -1036,10 +1013,10 @@ export async function handleClientRegistration(request: NextRequest): Promise<Ne
 			// Store the client in the database with the authenticated user
 			await db.insert(oauthClients).values({
 				// userId: session.user.id,
-				// @ts-ignore
+				// @ts-expect-error
 				userId: null, // user id is stored from the web UI request
 				clientId,
-				clientSecret,
+				clientSecret: clientSecret ? hashClientSecret(clientSecret) : null,
 				redirectUris,
 				clientName: clientInfo.clientName,
 				logoUri: clientInfo.logoUri,

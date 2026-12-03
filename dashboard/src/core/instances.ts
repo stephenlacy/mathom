@@ -1,6 +1,6 @@
+import { and, asc, eq, or } from "drizzle-orm"
 import { db } from "@/db/drizzle"
-import { instances, instanceLogs } from "@/db/schema"
-import { and, eq, asc, desc, or } from "drizzle-orm"
+import { instanceLogs, instances } from "@/db/schema"
 
 export const listInstances = async (userId: string) => {
 	const res = await db.select().from(instances).where(eq(instances.userId, userId)).execute()

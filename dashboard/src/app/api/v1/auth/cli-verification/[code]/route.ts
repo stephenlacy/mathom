@@ -1,37 +1,37 @@
-import { NextRequest, NextResponse } from "next/server"
+import { and, eq, gt } from "drizzle-orm"
+import { headers } from "next/headers"
+import { type NextRequest, NextResponse } from "next/server"
 import { db } from "@/db/drizzle"
 import { cliVerifications } from "@/db/schema"
-import { eq, and, gt } from "drizzle-orm"
+import { getRequestSession } from "@/lib/auth"
+import { isCliCode } from "@/lib/cli-verification"
 
-export async function GET(request: NextRequest, { params }: { params: Promise<{ code: string }> }) {
+// browser check that a code is valid before confirming; never returns the token
+export async function GET(
+	_request: NextRequest,
+	{ params }: { params: Promise<{ code: string }> },
+) {
 	try {
-		const { code } = await params
+		const session = await getRequestSession(await headers())
+		if (!session?.user) {
+			return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+		}
 
-		if (!code || typeof code !== "string" || code.length !== 6) {
+		const { code } = await params
+		if (!isCliCode(code)) {
 			return NextResponse.json({ error: "Invalid code" }, { status: 400 })
 		}
 
-		const upperCode = code.toUpperCase()
-
-		// Check if verification exists and is not expired
-		const verification = await db
-			.select()
+		const [record] = await db
+			.select({ completed: cliVerifications.completed })
 			.from(cliVerifications)
-			.where(and(eq(cliVerifications.code, upperCode), gt(cliVerifications.expiresAt, new Date())))
+			.where(and(eq(cliVerifications.code, code), gt(cliVerifications.expiresAt, new Date())))
 			.limit(1)
 
-		if (verification.length === 0) {
+		if (!record || record.completed) {
 			return NextResponse.json({ error: "Code not found or expired" }, { status: 404 })
 		}
 
-		const record = verification[0]
-
-		// If verification is completed, return the access token
-		if (record.accessToken) {
-			return NextResponse.json({ accessToken: record.accessToken })
-		}
-
-		// If not completed yet, return empty response (for polling)
 		return NextResponse.json({ status: "pending" })
 	} catch (error) {
 		console.error("Error checking CLI verification:", error)
