@@ -29,7 +29,17 @@ const schema = {
 	},
 } satisfies BetterAuthPluginDBSchema
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"])
+
 export const localAnonymous = (options?: LocalAnonymousOptions) => {
+	// anyone who can reach the server becomes the local admin, so only allow loopback binds
+	const host = process.env.HOSTNAME
+	if (!host || !LOOPBACK_HOSTS.has(host)) {
+		throw new Error(
+			`local mode requires the server to be bound to loopback: set HOSTNAME=127.0.0.1 and start next with -H 127.0.0.1 (HOSTNAME is ${host ?? "unset"})`,
+		)
+	}
+
 	const STATIC_EMAIL = options?.email || "local@anonymous.dev"
 	const STATIC_NAME = options?.name || "Local Anonymous User"
 
@@ -37,6 +47,7 @@ export const localAnonymous = (options?: LocalAnonymousOptions) => {
 		FAILED_TO_CREATE_USER: "Failed to create user",
 		COULD_NOT_CREATE_SESSION: "Could not create session",
 		NOT_LOCAL_MODE: "Local anonymous plugin only works in local mode",
+		INVALID_ORIGIN: "Anonymous sign-in requires a same-origin request",
 	})
 
 	return {
@@ -75,6 +86,11 @@ export const localAnonymous = (options?: LocalAnonymousOptions) => {
 				async (ctx) => {
 					if (!config.isLocal) {
 						throw APIError.from("BAD_REQUEST", ERROR_CODES.NOT_LOCAL_MODE)
+					}
+
+					const origin = ctx.request?.headers.get("origin")
+					if (!origin || !ctx.context.isTrustedOrigin(origin, { allowRelativePaths: false })) {
+						throw APIError.from("FORBIDDEN", ERROR_CODES.INVALID_ORIGIN)
 					}
 
 					// Try to find existing user by email
@@ -132,8 +148,8 @@ export const localAnonymous = (options?: LocalAnonymousOptions) => {
 						user: user,
 					})
 
+					// cookie only: a token in the body is readable cross-origin and usable as a bearer
 					return ctx.json({
-						token: session.token,
 						user: {
 							id: user.id,
 							email: user.email,

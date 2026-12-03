@@ -146,9 +146,17 @@ Or use the [quickstart script](./quickstart.sh)
 # .env file
 BETTER_AUTH_URL=http://localhost:5050 # required
 DATABASE_URL=postgresql://... # required
-LOG_URL=http://... # required
 NODE_DOCKER_IMAGE="you-custom-node-image" # optional
 ```
+
+**MCP container isolation**
+
+podrift reads each MCP container's output from the Docker logs API and writes it to
+`instance_logs`, so containers get no dashboard URL or credentials. Each MCP container joins
+the network namespace of a guard container (`<instance>-net`, image `mathom-netguard`, network
+`mathom-mcp`) that drops egress to the host, `host.docker.internal`, and private, link-local and
+CGNAT ranges before the MCP server starts. Public internet egress is allowed. MCP servers that
+need LAN services are blocked by design.
 
 ### Development
 
