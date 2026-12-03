@@ -1,7 +1,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio"
 import type { ApiResponses } from "./api"
 import type { Config } from "./config"
-import { connectToRemoteServer, log, mcpProxy, setupSignalHandlers } from "./transport"
+import { closeRemote, connectToRemoteServer, log, mcpProxy, setupSignalHandlers } from "./transport"
 
 export async function server(cfg: Config, opts: ApiResponses["instances"]["run"]) {
 	const localTransport = new StdioServerTransport()
@@ -24,7 +24,7 @@ export async function server(cfg: Config, opts: ApiResponses["instances"]["run"]
 		log("Proxy established successfully between local STDIO and remote transport")
 
 		setupSignalHandlers(async () => {
-			await remoteTransport.close()
+			await closeRemote(remoteTransport)
 			await localTransport.close()
 		})
 	} catch (error) {

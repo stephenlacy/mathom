@@ -1,5 +1,6 @@
 // Initially taken from https://github.com/geelen/mcp-remote
-import { appendFileSync } from "node:fs"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import {
 	Client,
@@ -10,12 +11,16 @@ import {
 import { version as MCX_VERSION } from "../package.json"
 
 const pid = process.pid
-const logFile = join(process.cwd(), `mcx-debug-${pid}.log`)
+// full MCP traffic: opt-in only, owner-readable, outside the working directory
+const logDir = process.env["MCX_DEBUG"] ? join(homedir(), ".cache", "mcx") : null
+const logFile = logDir ? join(logDir, `mcx-debug-${pid}.log`) : null
 
 export function log(str: string, ...rest: unknown[]) {
+	if (!logDir || !logFile) return
 	const message = `[${new Date().toISOString()}] [${pid}] ${str} ${rest.map((r) => (typeof r === "object" ? JSON.stringify(r) : String(r))).join(" ")}\n`
 	try {
-		appendFileSync(logFile, message)
+		mkdirSync(logDir, { recursive: true, mode: 0o700 })
+		appendFileSync(logFile, message, { mode: 0o600 })
 	} catch {
 		// ignore file write errors
 	}
@@ -92,7 +97,7 @@ export function mcpProxy({
 			return
 		}
 		transportToClientClosed = true
-		transportToServer.close().catch(onServerError)
+		closeRemote(transportToServer).catch(onServerError)
 	}
 
 	transportToServer.onclose = () => {
@@ -155,6 +160,27 @@ export async function connectToRemoteServer(
 		log("Connection error:", error)
 		throw error
 	}
+}
+
+// one close per transport: concurrent callers would abort each other's DELETE
+const closing = new WeakMap<Transport, Promise<void>>()
+
+// DELETE the MCP session (must precede close, which aborts in-flight requests)
+export function closeRemote(transport: Transport) {
+	let pending = closing.get(transport)
+	if (!pending) {
+		pending = (async () => {
+			try {
+				if (transport instanceof StreamableHTTPClientTransport) {
+					await transport.terminateSession()
+				}
+			} finally {
+				await transport.close()
+			}
+		})()
+		closing.set(transport, pending)
+	}
+	return pending
 }
 
 export function setupSignalHandlers(cleanup: () => Promise<void>) {

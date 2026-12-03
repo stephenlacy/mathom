@@ -41,8 +41,12 @@ const set = (params: Partial<Config>) => {
 		...params,
 	}
 	try {
-		fs.mkdirSync(path.dirname(configFile), { recursive: true })
-		fs.writeFileSync(configFile, JSON.stringify(config, null, 2))
+		// holds the API key: owner-only, and tighten files created by older versions
+		const dir = path.dirname(configFile)
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+		fs.chmodSync(dir, 0o700)
+		fs.writeFileSync(configFile, JSON.stringify(config, null, 2), { mode: 0o600 })
+		fs.chmodSync(configFile, 0o600)
 		return config
 	} catch (e) {
 		console.error("Error writing config file", e)
