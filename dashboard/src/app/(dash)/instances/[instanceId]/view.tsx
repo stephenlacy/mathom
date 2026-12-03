@@ -25,7 +25,13 @@ interface ProcessEvent {
 	[key: string]: any
 }
 
-export function InstanceView({ user, instance }: { user: User; instance: Instance }) {
+// only what the client renders; never apiKey or env values
+export type InstanceViewData = Pick<
+	Instance,
+	"id" | "name" | "runtime" | "cmd" | "args" | "status" | "exitCode"
+>
+
+export function InstanceView({ user, instance }: { user: User; instance: InstanceViewData }) {
 	const { data: cmdLogs, isLoading: cmdLoading, isError: cmdError } = useCmdLogs(instance.id!)
 	const { data: mcpLogs, isLoading: mcpLoading, isError: mcpError } = useMcpLogs(instance.id!)
 

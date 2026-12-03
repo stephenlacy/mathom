@@ -1,11 +1,12 @@
+import { defaultKeyHasher } from "@better-auth/api-key"
 import { and, eq } from "drizzle-orm"
 import { headers } from "next/headers"
 import { NextResponse } from "next/server"
 import { z } from "zod"
 import { db } from "@/db/drizzle"
-import { instances } from "@/db/schema"
+import { apiKeys, instances } from "@/db/schema"
 import type { Instance } from "@/db/schema/instances"
-import { auth } from "@/lib/auth"
+import { API_KEY_CONFIG, auth } from "@/lib/auth"
 
 const MATHOM_RUNTIME = process.env.MATHOM_RUNTIME
 const MATHOM_RUNTIME_URL = process.env.MATHOM_RUNTIME_URL!
@@ -25,9 +26,7 @@ const RequestInput = z.object({
 
 export const POST = async (req: Request) => {
 	try {
-		const session = await auth.api.getSession({
-			headers: await headers(),
-		})
+		const session = await auth.api.getSession({ headers: await headers() })
 		if (!session?.user) {
 			return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 		}
@@ -86,9 +85,10 @@ export const POST = async (req: Request) => {
 	}
 }
 
+// podrift /run accepts only the instance's own enabled "instance" key
 const getRuntime = async (instance: Instance): Promise<{ url: string }> => {
 	if (!instance.apiKey) {
-		throw new Error("invalid apikey")
+		throw new Error("instance has no api key")
 	}
 	// local docker runtime
 	if (MATHOM_RUNTIME === "docker") {
@@ -111,6 +111,30 @@ const getRuntime = async (instance: Instance): Promise<{ url: string }> => {
 	throw new Error("No runtime specified")
 }
 
+// instance keys live under the "instance" config: podrift /run auth only, never a session
+const createInstanceKey = async (userId: string) => {
+	const created = await auth.api.createApiKey({
+		body: {
+			configId: API_KEY_CONFIG.instance,
+			name: "instance",
+			userId,
+		},
+	})
+	return created.key
+}
+
+// rotate legacy "default" keys and any key podrift would reject (disabled, other owner)
+const needsNewKey = async (apiKey: string | null, userId: string) => {
+	if (!apiKey) return true
+	const row = await db.query.apiKeys.findFirst({
+		where: eq(apiKeys.key, await defaultKeyHasher(apiKey)),
+	})
+	if (row?.configId === API_KEY_CONFIG.instance && row.enabled === true && row.userId === userId)
+		return false
+	if (row) await db.delete(apiKeys).where(eq(apiKeys.id, row.id))
+	return true
+}
+
 const createOrUpdateServer = async (
 	name: string,
 	cmd: string,
@@ -119,40 +143,34 @@ const createOrUpdateServer = async (
 	runtime: string,
 	env?: Record<string, string>,
 ) => {
-	const existing = await db
+	const [existing] = await db
 		.select()
 		.from(instances)
 		.where(and(eq(instances.userId, userId), eq(instances.name, name), eq(instances.args, args)))
 		.execute()
 
-	if (existing.length > 0) {
+	if (existing) {
+		const update: Partial<Instance> = {}
 		// Compare env to see if it changed
-		const existingEnv = existing[0].env as Record<string, string> | null
-		const envChanged = JSON.stringify(existingEnv || {}) !== JSON.stringify(env || {})
-
-		if (envChanged) {
-			const updated = await db
-				.update(instances)
-				.set({ env: env || {} })
-				.where(eq(instances.id, existing[0].id))
-				.returning()
-			return updated[0]
+		const existingEnv = existing.env as Record<string, string> | null
+		if (JSON.stringify(existingEnv || {}) !== JSON.stringify(env || {})) {
+			update.env = env || {}
 		}
-		return existing[0]
+		if (await needsNewKey(existing.apiKey, existing.userId)) {
+			update.apiKey = await createInstanceKey(userId)
+		}
+		if (Object.keys(update).length === 0) {
+			return existing
+		}
+		const [updated] = await db
+			.update(instances)
+			.set(update)
+			.where(eq(instances.id, existing.id))
+			.returning()
+		return updated
 	}
 
-	// Create API key for this instance with log creation permissions
-	const apiKeyResult = await auth.api.createApiKey({
-		body: {
-			name: "system",
-			userId: userId,
-			permissions: {
-				logs: ["create"],
-			},
-		},
-	})
-
-	const res = await db
+	const [created] = await db
 		.insert(instances)
 		.values({
 			userId,
@@ -163,11 +181,11 @@ const createOrUpdateServer = async (
 			env: env || undefined,
 			slug: "",
 			status: "pending",
-			apiKey: apiKeyResult.key,
+			apiKey: await createInstanceKey(userId),
 		})
 		.returning()
 
-	return res[0]
+	return created
 }
 
 const getContainerDetails = async (input: z.infer<typeof RequestInput>) => {
