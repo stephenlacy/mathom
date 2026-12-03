@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stephenlacy/podrift/pkg"
 	"go.jetify.com/typeid"
@@ -34,7 +35,7 @@ var (
 	GrantTypes                    = []string{"authorization_code", "refresh_token"}
 	ResponseModesSupported        = []string{"query"}
 	ResponseTypesSupported        = []string{"code"}
-	CodeChallengeMethodsSupported = []string{"plain", "S256"}
+	CodeChallengeMethodsSupported = []string{"S256"}
 	AuthMethodsSupported          = []string{"none", "client_secret_basic", "client_secret_post"}
 )
 
@@ -81,65 +82,77 @@ func extractBearerToken(authHeader string) (string, error) {
 	return token, nil
 }
 
-// validateApiKey validates a hashed API key against the database
-func validateApiKey(db *pgxpool.Pool, ctx context.Context, apiKey string) (uuid.UUID, error) {
-	h := sha256.New()
-	h.Write([]byte(apiKey))
-	hash := h.Sum(nil)
-	enc := base64.URLEncoding.EncodeToString(hash)
-	hashedKey := strings.Trim(enc, "=")
+// api_keys.config_id values issued by the dashboard
+const (
+	ConfigUser     = "default"
+	ConfigInstance = "instance"
+)
 
+// hashApiKey matches better-auth's defaultKeyHasher: base64url(sha256(key)) without padding
+func hashApiKey(apiKey string) string {
+	sum := sha256.Sum256([]byte(apiKey))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// validateApiKey returns the owner of an enabled, unexpired key with the given config id
+func validateApiKey(db *pgxpool.Pool, ctx context.Context, apiKey string, configID string) (uuid.UUID, error) {
 	var userID uuid.UUID
-	err := db.QueryRow(ctx, "SELECT user_id FROM api_keys WHERE key = $1", hashedKey).Scan(&userID)
-	if err != nil {
+	err := db.QueryRow(ctx, `SELECT user_id FROM api_keys
+		WHERE key = $1 AND config_id = $2 AND enabled = true
+		AND (expires_at IS NULL OR expires_at > timezone('utc', now()))`,
+		hashApiKey(apiKey), configID).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_API_KEY)
 	}
-
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("api key query: %w", err)
+	}
 	return userID, nil
 }
 
-// validateOAuthToken validates an OAuth access token (format: userID:grantID:tokenHash)
-func validateOAuthToken(db *pgxpool.Pool, ctx context.Context, token string) (uuid.UUID, error) {
-	parts := strings.Split(token, ":")
-	if len(parts) != 3 {
-		fmt.Println("validateOAuthToken: invalid token length: " + strconv.Itoa(len(parts)))
-		return uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
+// validateOAuthToken looks up an access token by the hash the dashboard stores in
+// oauth_tokens.token_id: lowercase hex sha256 of the full "userId:grantId:secret" string
+func validateOAuthToken(db *pgxpool.Pool, oauthClients *pkg.AuthCache, ctx context.Context, token string) (uuid.UUID, error) {
+	tokenID := pkg.GenerateTokenID(token)
+	if cached := oauthClients.GetByHeader(tokenID); cached != nil {
+		return cached.UserID, nil
 	}
 
-	userID, err := typeid.FromString(parts[0])
-	if err != nil {
-		return uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
-	}
-
-	grantID, err := typeid.FromString(parts[1])
-	if err != nil {
-		return uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
-	}
-
-	// Validate OAuth token in database
+	var userID uuid.UUID
 	var expiresAt time.Time
-	err = db.QueryRow(ctx, "SELECT expires_at FROM oauth_tokens WHERE grant_id = $1 AND user_id = $2", grantID.UUID(), userID.UUID()).Scan(&expiresAt)
+	err := db.QueryRow(ctx, `SELECT user_id, expires_at FROM oauth_tokens
+		WHERE token_id = $1 AND expires_at > timezone('utc', now())`, tokenID).Scan(&userID, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
+	}
 	if err != nil {
-		fmt.Println("db.QueryRow 122", err)
-		return uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
+		return uuid.Nil, fmt.Errorf("oauth token query: %w", err)
 	}
-
-	if expiresAt.UTC().UnixMilli() < time.Now().UTC().UnixMilli() {
-		return uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
-	}
-
-	return uuid.FromString(userID.UUID())
+	// pgx decodes timestamp without time zone as UTC, which is how the dashboard writes it
+	oauthClients.Insert(tokenID, userID, expiresAt)
+	return userID, nil
 }
 
-// HandleAuth returns true if the request is handled by the auth server
-func HandleAuth(db *pgxpool.Pool, oauthClients *pkg.AuthCache, item *pkg.Container, w http.ResponseWriter, r *http.Request) (bool, error) {
-	path := r.URL.Path
-	method := r.Method
+// isOAuthTokenFormat rejects malformed "userId:grantId:secret" tokens before hitting the database
+func isOAuthTokenFormat(token string) bool {
+	parts := strings.Split(token, ":")
+	if len(parts) != 3 || parts[2] == "" {
+		return false
+	}
+	if _, err := typeid.FromString(parts[0]); err != nil {
+		return false
+	}
+	_, err := typeid.FromString(parts[1])
+	return err == nil
+}
 
+// HandleAuth serves OAuth discovery and authenticates the user behind a request.
+// handled is true when the response has been written or auth failed.
+func HandleAuth(db *pgxpool.Pool, oauthClients *pkg.AuthCache, item *pkg.Container, w http.ResponseWriter, r *http.Request) (bool, uuid.UUID, error) {
 	addCorsHeaders(w, r)
-	if method == http.MethodOptions {
+	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
-		return true, nil
+		return true, uuid.Nil, nil
 	}
 
 	scheme := r.URL.Scheme
@@ -148,8 +161,7 @@ func HandleAuth(db *pgxpool.Pool, oauthClients *pkg.AuthCache, item *pkg.Contain
 	}
 	basePath := scheme + item.Domain + ":" + strconv.Itoa(item.HostPort)
 
-	// well-known endpoint
-	if path == MetadataEndpoint {
+	if r.URL.Path == MetadataEndpoint {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(pkg.OauthMetadata{
@@ -164,99 +176,47 @@ func HandleAuth(db *pgxpool.Pool, oauthClients *pkg.AuthCache, item *pkg.Contain
 			RevocationEndpoint:                basePath + RevocationEndpoint,
 			CodeChallengeMethodsSupported:     CodeChallengeMethodsSupported,
 		})
-		return true, nil
+		return true, uuid.Nil, nil
 	}
 
-	// check auth
-	apiKeyHeader := r.Header.Get("X-Api-Key")
-
-	if apiKeyHeader != "" {
-		// Use common validation logic for simple API key
-		_, err := validateApiKey(db, r.Context(), apiKeyHeader)
+	if apiKey := r.Header.Get("X-Api-Key"); apiKey != "" {
+		userID, err := validateApiKey(db, r.Context(), apiKey, ConfigUser)
 		if err != nil {
-			fmt.Println("validateApiKey", err)
-			return true, err
+			return true, uuid.Nil, err
 		}
-		// can continue, no error
-		return false, nil
+		return false, userID, nil
 	}
 
 	authHeader := r.Header.Get("Authorization")
-
 	if authHeader == "" {
-		return true, pkg.NewError(pkg.ERROR_MISSING_AUTH_HEADER)
+		return true, uuid.Nil, pkg.NewError(pkg.ERROR_MISSING_AUTH_HEADER)
 	}
-
-	// Extract token using Bearer-specific logic
-	headerKey, err := extractBearerToken(authHeader)
+	token, err := extractBearerToken(authHeader)
 	if err != nil {
-		return true, err
+		return true, uuid.Nil, err
 	}
-
-	// This must be an OAuth token (Bearer format), validate it
-	parts := strings.Split(headerKey, ":")
-	if len(parts) != 3 {
-		return true, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
+	if !isOAuthTokenFormat(token) {
+		return true, uuid.Nil, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
 	}
-
-	userID, err := typeid.FromString(parts[0])
+	userID, err := validateOAuthToken(db, oauthClients, r.Context(), token)
 	if err != nil {
-		return true, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
+		return true, uuid.Nil, err
 	}
-
-	grantID, err := typeid.FromString(parts[1])
-	if err != nil {
-		return true, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
-	}
-
-	// check auth cache
-	existing := oauthClients.GetByHeader(headerKey)
-	if existing != nil {
-		// can continue, no error
-		return false, nil
-	}
-
-	rows, err := db.Query(r.Context(), "SELECT expires_at FROM oauth_tokens WHERE grant_id = $1 AND user_id = $2", grantID.UUID(), userID.UUID())
-	if err != nil {
-		fmt.Println("db.Query 219", err)
-		return true, err
-	}
-
-	now := time.Now().UTC().UnixMilli()
-	defer rows.Close()
-	for rows.Next() {
-		var expiresAt time.Time
-		if err := rows.Scan(&expiresAt); err != nil {
-			return true, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
-		}
-		if expiresAt.UTC().UnixMilli() < now {
-			fmt.Println("---> TOKEN EXPIRED: expiresAt", expiresAt.UTC().UnixMilli(), "< now", now, "diff =", now-expiresAt.UTC().UnixMilli(), "ms")
-			return true, pkg.NewError(pkg.ERROR_INVALID_TOKEN)
-		}
-		if expiresAt.UTC().UnixMilli() > now {
-			oauthClients.Insert(headerKey, expiresAt)
-			// can continue, no error
-			return false, nil
-		}
-	}
-
-	return true, errors.New(pkg.ERROR_UNAUTHORIZED_CLIENT)
+	return false, userID, nil
 }
 
-// HandleApiAuth checks headers for api keys or access tokens
-func HandleApiAuth(db *pgxpool.Pool, r *http.Request) (uuid.UUID, error) {
+// HandleInstanceAuth authenticates an instance-scoped key, returning its owner and the raw key
+// so the caller can bind it to instances.api_key.
+func HandleInstanceAuth(db *pgxpool.Pool, r *http.Request) (uuid.UUID, string, error) {
 	apiKey, err := extractApiKey(r)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, "", err
 	}
-
-	// Check if this is an OAuth access token (contains ":")
-	if strings.Contains(apiKey, ":") {
-		return validateOAuthToken(db, r.Context(), apiKey)
+	userID, err := validateApiKey(db, r.Context(), apiKey, ConfigInstance)
+	if err != nil {
+		return uuid.Nil, "", err
 	}
-
-	// Handle as simple API key
-	return validateApiKey(db, r.Context(), apiKey)
+	return userID, apiKey, nil
 }
 
 // addCorsHeaders adds CORS headers to HTTP responses
