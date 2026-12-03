@@ -16,6 +16,7 @@ type Container struct {
 	ID              string
 	TypeID          string
 	ContainerID     string
+	GuardID         string // network guard the container joined
 	UserID          string
 	ApiKey          string
 	Domain          string // TODO use domain prefix only
