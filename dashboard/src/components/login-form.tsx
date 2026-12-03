@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { config } from "@/lib/config"
+import { safeRedirectPath } from "@/lib/oauth/redirect"
 import { cn } from "@/lib/utils"
 
 export function LoginForm({
@@ -32,7 +33,7 @@ export function LoginForm({
 					await authClient.signIn.anonymous()
 
 					// Redirect to the intended destination or home
-					const redirectUrl = redirectTo?.startsWith("/") ? redirectTo : "/"
+					const redirectUrl = safeRedirectPath(redirectTo)
 					router.push(redirectUrl)
 				} catch (error) {
 					toast.error("Auto-login failed", {
@@ -49,7 +50,7 @@ export function LoginForm({
 		setLoading(true)
 		await authClient.signIn.magicLink({
 			email,
-			callbackURL: redirectTo?.startsWith("/") ? redirectTo : "/",
+			callbackURL: safeRedirectPath(redirectTo),
 		})
 		setLoading(false)
 	}
@@ -59,7 +60,7 @@ export function LoginForm({
 		await authClient.signIn
 			.social({
 				provider: "github",
-				callbackURL: redirectTo?.startsWith("/") ? redirectTo : "/",
+				callbackURL: safeRedirectPath(redirectTo),
 			})
 			.catch(() => {
 				setLoading(false)

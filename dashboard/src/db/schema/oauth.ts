@@ -7,6 +7,7 @@ export const oauthClients = pgTable("oauth_clients", {
 	...defaults("oauth_clients"),
 	userId: nullableTypeId("users", "user_id").references(() => users.id),
 	clientId: text("client_id").notNull().unique(),
+	// sha256 hex of the issued secret
 	clientSecret: text("client_secret"),
 	redirectUris: jsonb("redirect_uris").$type<string[]>().notNull(),
 	clientName: text("client_name"),
@@ -46,6 +47,7 @@ export const oauthGrants = pgTable("oauth_grants", {
 	authCodeWrappedKey: text("auth_code_wrapped_key"),
 	codeChallenge: text("code_challenge"),
 	codeChallengeMethod: text("code_challenge_method"),
+	redirectUri: text("redirect_uri"),
 	expiresAt: timestamp("expires_at"),
 })
 
