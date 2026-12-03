@@ -99,6 +99,13 @@
       "when": 1795198096939,
       "tag": "0013_oauth_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795198443321,
+      "tag": "0014_cli_device_flow_instance_keys",
+      "breakpoints": true
     }
   ]
 }

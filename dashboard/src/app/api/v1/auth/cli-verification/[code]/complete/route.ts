@@ -3,7 +3,8 @@ import { headers } from "next/headers"
 import { type NextRequest, NextResponse } from "next/server"
 import { db } from "@/db/drizzle"
 import { cliVerifications } from "@/db/schema"
-import { auth } from "@/lib/auth"
+import { auth, getRequestSession } from "@/lib/auth"
+import { isCliCode } from "@/lib/cli-verification"
 
 export async function POST(
 	_request: NextRequest,
@@ -11,27 +12,38 @@ export async function POST(
 ) {
 	try {
 		const { code } = await params
-
-		if (!code || typeof code !== "string" || code.length !== 6) {
+		if (!isCliCode(code)) {
 			return NextResponse.json({ error: "Invalid code" }, { status: 400 })
 		}
 
-		const session = await auth.api.getSession({ headers: await headers() })
+		const session = await getRequestSession(await headers())
 		if (!session?.user) {
 			return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 		}
 
-		const upperCode = code.toUpperCase()
-
-		// Check if verification exists and is not expired
-		const verification = await db
-			.select()
+		const [existing] = await db
+			.select({ completed: cliVerifications.completed })
 			.from(cliVerifications)
-			.where(and(eq(cliVerifications.code, upperCode), gt(cliVerifications.expiresAt, new Date())))
+			.where(and(eq(cliVerifications.code, code), gt(cliVerifications.expiresAt, new Date())))
 			.limit(1)
-
-		if (verification.length === 0) {
+		if (!existing) {
 			return NextResponse.json({ error: "Code not found or expired" }, { status: 404 })
+		}
+
+		// claim atomically so concurrent confirms cannot issue two keys
+		const [claimed] = await db
+			.update(cliVerifications)
+			.set({ completed: true })
+			.where(
+				and(
+					eq(cliVerifications.code, code),
+					eq(cliVerifications.completed, false),
+					gt(cliVerifications.expiresAt, new Date()),
+				),
+			)
+			.returning()
+		if (!claimed) {
+			return NextResponse.json({ error: "Code already used" }, { status: 409 })
 		}
 
 		const apiKeyResult = await auth.api.createApiKey({
@@ -42,17 +54,10 @@ export async function POST(
 			},
 		})
 
-		if (!apiKeyResult?.key) {
-			return NextResponse.json({ error: "Failed to create API key" }, { status: 500 })
-		}
-
 		await db
 			.update(cliVerifications)
-			.set({
-				accessToken: apiKeyResult.key,
-				completed: true,
-			})
-			.where(and(eq(cliVerifications.code, upperCode), gt(cliVerifications.expiresAt, new Date())))
+			.set({ accessToken: apiKeyResult.key })
+			.where(eq(cliVerifications.code, code))
 
 		return NextResponse.json({ success: true })
 	} catch (error) {
